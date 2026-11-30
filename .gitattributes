@@ -1,0 +1,13 @@
+# 行尾规则：避免 Windows 检出后把 shell 脚本变成 CRLF，
+# 导致 macOS/Linux 上报 "bad interpreter: No such file or directory"。
+* text=auto
+
+*.sh   text eol=lf
+*.py   text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.xml  text eol=lf
+
+# PowerShell 5.1 对 LF 也能正常工作（已实测），故不强制 CRLF；
+# 但 .ps1 必须是 UTF-8 with BOM，否则中文乱码并连带引号配对错乱。
+*.ps1  text

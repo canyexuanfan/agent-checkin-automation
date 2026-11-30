@@ -20,17 +20,30 @@ Windows 和 Mac 都能用，**同一份脚本**，装的方式不一样（Window
 
 ## 一、文件清单
 
-四个文件放同一个目录即可（下文命令里的 `C:\tools\wb-checkin` 是示例，换成你自己放的路径）：
+六个文件放同一个目录即可（下文命令里的 `C:\tools\wb-checkin` 是示例，换成你自己放的路径）：
 
 | 文件 | 干什么的 |
 |------|---------|
 | `wb_checkin.py` | 主脚本，双平台通用，自动认平台找凭据 |
-| `install_windows.ps1` | Windows 一键装计划任务（可重复跑，重装不会重复建） |
+| `wb_auth_decrypt.py` | 解密助手：新版客户端把 token 存成加密信封，主脚本靠它解出明文。**必需，缺了会直接报错** |
+| `mem_scan.py` | 首次安装时从客户端进程内存提取解密密钥（Windows 专用，见下） |
+| `install_windows.ps1` | Windows 一键装：解解释器、装依赖、取密钥、注册任务、试跑验证，可重复跑 |
 | `install_macos.sh` | Mac 一键装 launchd 定时 |
-| `run_silent.vbs` | Windows 静默启动器，装的时候自动生成，**别手改** |
+| `guide.md` | 本文档 |
+| `protector.json` | **自动生成**，解密密钥（等同密码，别外传、别提交仓库） |
 | `checkin.log` | 运行日志，每次跑都记一笔（第一次跑之后才有） |
 
 > 为什么建议放 `C:\tools` 这类本地目录、不放 OneDrive：日志天天在变，放同步盘会一直触发同步、也会污染知识库的 git 快照。
+
+### 关于 `protector.json`（新版客户端才有）
+
+2026-10 之后 WorkBuddy 客户端把 auth 文件里的 token 改成了加密信封（`{"$wbEncrypted":1,...}`）。解它需要一个本机密钥，而这个密钥**不落盘**、只存在于客户端进程内存里，所以：
+
+- **Windows**：`install_windows.ps1` 会自动调用 `mem_scan.py` 扫一次内存（约 20–30 秒），生成 `protector.json`。已经能解开就跳过，不会每次都扫。
+- **macOS**：`mem_scan.py` 用的是 Win32 API，Mac 上跑不了。目前需要手工提供 `protector.json`（格式 `{"atRestSecretKey": "<44 字符 base64>", "keyId": "<16 位 hex>"}`），否则脚本会明确报「凭据解密失败」而不是静默漏签。
+- **密钥会变**：如果哪天日志出现「凭据解密失败」，说明客户端换了密钥，重跑一次 `install_windows.ps1` 即可（它会自动重扫）。
+
+旧版客户端（auth 是明文 JWT）不需要这些，脚本会直接读明文。
 
 ---
 
@@ -55,7 +68,7 @@ python C:\tools\wb-checkin\wb_checkin.py --verbose
 
 ### 现在装的是什么
 
-- 计划任务名：**WorkBuddy每日积分签到**，每天 **09:05**
+- 计划任务名：**WorkBuddy每日积分签到**，每天 **00:05**（跨零点就签，签到只依赖 token 有效性、不要求客户端开着；想换时间用 `-Time 08:30`）
 - 勾了「错过了就补跑」（StartWhenAvailable），关机或没到点开机第二天开机会补上
 - 走 `wscript //B` 启动，**不弹黑框**
 - 只在你登录 Windows 后跑（要读你账号下的凭据，这是必须的）
@@ -66,7 +79,7 @@ python C:\tools\wb-checkin\wb_checkin.py --verbose
 
 ### 装
 
-把四个文件拷到 Mac 上任意目录（比如 `~/tools/wb-checkin/`），然后：
+把整个文件夹拷到 Mac 上任意目录（比如 `~/tools/wb-checkin/`），然后：
 
 ```
 bash ~/tools/wb-checkin/install_macos.sh
@@ -156,7 +169,7 @@ Windows 没有 `~/Library/Application Support`，实际在 `%LOCALAPPDATA%\CodeB
 业务码 10001「今天已签到」。写脚本时如果只处理 2xx，这里会当成失败报错。脚本对 400 也解析 JSON，把 10001 当成功。
 
 **4. Windows 计划任务直接跑 python 会弹黑框**
-所以套了一层 `run_silent.vbs` + `wscript //B`。这个 vbs **必须是纯 ASCII**，写中文注释进去会让 wscript 静默失败（老坑，见知识库「计划任务两大坑」）。
+用 `pythonw.exe`（同目录的无控制台版本）即可，不需要 vbs 包装。早先用过 `wscript //B` + `run_silent.vbs`，但 `sh.Run ..., 0, False` 不等待、**退出码被丢弃**，任务永远显示成功、补跑逻辑也判断不出真实结果，已弃用。现在计划任务里直接写 `pythonw.exe wb_checkin.py --verbose`，退出码能正常传回。
 
 **5. PowerShell 5.1 读 UTF-8 无 BOM 的 .ps1 会乱码**
 `install_windows.ps1` 里有中文，存成无 BOM 的 UTF-8 时中文变乱码，还会连带把引号配对搞乱导致语法报错。**必须存成 UTF-8 with BOM。**（`install_macos.sh` 反过来，bash 不吃 BOM，得存无 BOM。）
@@ -177,6 +190,10 @@ Windows 没有 `~/Library/Application Support`，实际在 `%LOCALAPPDATA%\CodeB
 | Token 已过期 | 超过 60 天没开客户端 | 打开一次 WorkBuddy 客户端，会自动刷新 |
 | 今天已签到过了 | 今天领过了 | 正常，不是错误，退出码是 0 |
 | HTTP 401 / 403 | token 失效 | 重新登录 WorkBuddy |
+| 凭据解密失败 / 缺少 `wb_auth_decrypt.py` | 客户端换了密钥，或解密助手没跟着拷过来 | 重跑 `install_windows.ps1`（自动重扫密钥）；确认 `wb_auth_decrypt.py` 与主脚本同目录 |
+| 没有可用的 auth 凭据（逐项列出原因） | 两个 info 文件都不可用 | 看括号里写的原因：不存在就登录、已过期就让客户端刷新、解析失败就查密钥 |
+| 已有另一个签到实例在运行 | 计划任务与补跑撞上了 | 正常，本次会跳过，不会重复签到 |
+| 主身份不可用，回退使用 workbuddy-desktop-ai.info | 主身份挂了，用了 .ai 身份的 token | 注意这两个可能是**不同账号**；想签回主号就打开客户端重新登录 |
 | 日志里压根没新记录 | 定时没触发 | Windows：任务计划程序看「上次运行结果」是不是 0；Mac：`launchctl list \| grep wbcheckin` |
 
 **确认定时任务还活着：**

@@ -16,3 +16,11 @@ __pycache__/
 # 临时与调试产物
 *.png
 *.tmp
+
+# at-rest 密钥与本地备份（等价于账号钥匙，绝不入库）
+protector.json
+*.bak-*
+task-backup-*.xml
+
+# 运行时锁文件（进程互斥用，内容只有 1 字节占位）
+.checkin.lock

@@ -22,7 +22,26 @@ import subprocess
 import sys
 import datetime
 
-PY = r"C:\Users\wzm33\.workbuddy\binaries\python\versions\3.13.12\pythonw.exe"
+def _resolve_py():
+    """解析子进程解释器，不再写死用户名与版本号。
+
+    优先级：环境变量 CHECKIN_PY > 当前解释器（计划任务用 pythonw.exe 启动，值即 pythonw.exe）
+    若当前是 python.exe（手动运行），优先切到同目录 pythonw.exe，避免每个子任务弹控制台。
+    """
+    env = os.environ.get("CHECKIN_PY")
+    if env and os.path.exists(env):
+        return env
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "python.exe":
+        cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(cand):
+            return cand
+    return exe
+
+
+# 各签到工具的根目录：默认 C:\tools，可用环境变量 CHECKIN_ROOT 覆盖（迁到其它位置时必设）
+ROOT = os.environ.get("CHECKIN_ROOT") or r"C:\tools"
+PY = _resolve_py()
 DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(DIR, "supervisor_state.json")
 SLOG = os.path.join(DIR, "supervisor.log")
@@ -33,35 +52,61 @@ CHILD_TIMEOUT = 900
 TRAVEL_OK_RE = re.compile(r"已派出|旅行中|已达上限|领取旅行奖励")
 TRAVEL_BAD_RE = re.compile(r"查询旅行状态失败|派遣失败|领取失败|token 已过期|缺少可用 token")
 
+def _tool(sub, script, log_name=None):
+    """拼出单个工具脚本与日志的绝对路径（相对 ROOT），避免把 C:\\tools 写死。"""
+    return (
+        os.path.join(ROOT, sub, script),
+        os.path.join(ROOT, sub, log_name or (script[:-3] + ".log")),
+    )
+
+
+_WB_SCRIPT, _WB_LOG = _tool("wb-checkin", "wb_checkin.py", "checkin.log")
+_MM_SCRIPT, _MM_LOG = _tool("minimax-checkin", "minimax_checkin.py", "minimax-checkin.log")
+_DM_SCRIPT, _DM_LOG = _tool("dumate-checkin", "dumate_checkin.py", "dumate-checkin.log")
+_TV_SCRIPT, _TV_LOG = _tool("workbuddy-travel", "multi_travel.py", "multi_travel.log")
+_IM_SCRIPT, _IM_LOG = _tool("ima-checkin", "ima_checkin.py", "ima-checkin.log")
+
 TASKS = [
-    {"name": "wb", "script": r"C:\tools\wb-checkin\wb_checkin.py", "args": ["--verbose"],
-     "log": r"C:\tools\wb-checkin\checkin.log", "mode": "exit",
+    {"name": "wb", "script": _WB_SCRIPT, "args": ["--verbose"],
+     "log": _WB_LOG, "mode": "exit",
      "ok_re": re.compile(r"签到成功|已签到")},
-    {"name": "minimax", "script": r"C:\tools\minimax-checkin\minimax_checkin.py", "args": [],
-     "log": r"C:\tools\minimax-checkin\minimax-checkin.log", "mode": "exit",
+    {"name": "minimax", "script": _MM_SCRIPT, "args": [],
+     "log": _MM_LOG, "mode": "exit",
      "ok_re": re.compile(r"签到成功|已签到")},
-    {"name": "dumate", "script": r"C:\tools\dumate-checkin\dumate_checkin.py", "args": [],
-     "log": r"C:\tools\dumate-checkin\dumate-checkin.log", "mode": "exit",
+    {"name": "dumate", "script": _DM_SCRIPT, "args": [],
+     "log": _DM_LOG, "mode": "exit",
      "ok_re": re.compile(r"签到成功")},
-    {"name": "travel", "script": r"C:\tools\workbuddy-travel\multi_travel.py", "args": [],
-     "log": r"C:\tools\workbuddy-travel\multi_travel.log", "mode": "travel"},
-    # 豆包工作：只读探测先行+每日1次签到硬限制（脚本内部控制）。
-    # 注意：「无活动投放」不视为当日完成——活动投放时机不固定（10-29 白天才出现），
-    # 每轮巡检都重新只读探测一次（纯读调用，等同打开面板，无风控风险），
-    # 以免错过白天出现的签到绿灯。「已尝试过签到」仍视为当日终态。
-    {"name": "doubao", "script": r"C:\tools\doubao-work-checkin\dw_checkin.py", "args": [],
-     "log": r"C:\tools\doubao-work-checkin\dw_checkin.log", "mode": "exit",
-     "ok_re": re.compile(r"签到成功|已签到"),
-     "settled_re": re.compile(r"已尝试过签到")},
+    {"name": "travel", "script": _TV_SCRIPT, "args": [],
+     "log": _TV_LOG, "mode": "travel"},
+    # 豆包工作：已从自动巡检移除（2026-11-02）。
+    # 原因：实证表明 landing/get 只读探测并非零风险——服务端会统计"打开面板"
+    # 行为，高频调用（含多次探测实验）与活动撤场强相关（10-23/10-26/11-02 三次）。
+    # 今后豆包只在用户明确要求时手动运行 dw_checkin.py，自动化不再触碰其接口。
     # ima 每日登录福利：脚本内部先只读查询，状态=已领取时不发签到请求
-    {"name": "ima", "script": r"C:\tools\ima-checkin\ima_checkin.py", "args": [],
-     "log": r"C:\tools\ima-checkin\ima-checkin.log", "mode": "exit",
+    {"name": "ima", "script": _IM_SCRIPT, "args": [],
+     "log": _IM_LOG, "mode": "exit",
      "ok_re": re.compile(r"签到成功|已签到|领取成功")},
 ]
 
 
+SLOG_MAX_BYTES = 2 * 1024 * 1024  # 单文件上限 2MB，超出滚动为 .1（只留一代）
+
+
+def _rotate_slog():
+    try:
+        if not os.path.exists(SLOG) or os.path.getsize(SLOG) <= SLOG_MAX_BYTES:
+            return
+        bak = SLOG + ".1"
+        if os.path.exists(bak):
+            os.remove(bak)
+        os.replace(SLOG, bak)
+    except Exception:
+        pass
+
+
 def slog(msg):
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    _rotate_slog()
     with open(SLOG, "a", encoding="utf-8") as f:
         f.write("[%s] %s\n" % (ts, msg))
     try:

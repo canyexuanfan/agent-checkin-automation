@@ -58,18 +58,95 @@ def auth_dir():
     return os.path.expanduser("~/.config/CodeBuddyExtension/Data/Public/auth")
 
 
+LOG_MAX_BYTES = 2 * 1024 * 1024  # 单文件上限 2MB，超出滚动为 .1（只留一代）
+
+
+def _rotate_log(path, max_bytes=LOG_MAX_BYTES):
+    """日志超限时滚动为 path.1（覆盖旧备份），避免无限增长。"""
+    try:
+        if not os.path.exists(path) or os.path.getsize(path) <= max_bytes:
+            return
+        bak = path + ".1"
+        if os.path.exists(bak):
+            os.remove(bak)
+        os.replace(path, bak)
+    except Exception:
+        pass
+
+
 def log(msg):
     line = "[%s] %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
     print(line)
     try:
+        _rotate_log(LOG_PATH)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
 
 
-# 可选的 token 信封解密助手：放在本脚本同目录即可，没有则只支持明文 token
-DECRYPT_HELPER_DIR = os.path.dirname(os.path.abspath(__file__))
+DECRYPT_HELPER_DIR = os.path.dirname(os.path.abspath(__file__))  # wb_auth_decrypt.py 同目录
+
+
+LOCK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".checkin.lock")
+_lock_fp = None
+
+
+def acquire_run_lock():
+    """进程级互斥：避免「计划任务」与「supervisor 补跑」同时运行本脚本。
+
+    用内核文件锁，进程退出自动释放，不会因崩溃留下死锁。
+    返回 True=已获取；False=已有实例在跑（调用方应跳过而非报错）。
+    """
+    global _lock_fp
+    try:
+        fp = open(LOCK_PATH, "a+")
+    except Exception:
+        return True  # 锁文件都建不了（如目录只读）时不拦，避免误伤正常签到
+    try:
+        fp.seek(0)
+        if fp.read(1) == "":
+            fp.write("x")
+            fp.flush()
+        fp.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_fp = fp
+        return True
+    except Exception:
+        try:
+            fp.close()
+        except Exception:
+            pass
+        return False
+
+
+def release_run_lock():
+    global _lock_fp
+    if _lock_fp is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(_lock_fp.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(_lock_fp.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        _lock_fp.close()
+    except Exception:
+        pass
+    _lock_fp = None
 
 
 def _unwrap_token(value):
@@ -79,53 +156,108 @@ def _unwrap_token(value):
     if isinstance(value, dict):
         if DECRYPT_HELPER_DIR not in sys.path:
             sys.path.insert(0, DECRYPT_HELPER_DIR)
-        from wb_auth_decrypt import unwrap
-        return unwrap(value)
+        try:
+            from wb_auth_decrypt import unwrap
+        except ImportError:
+            raise RuntimeError(
+                "凭据是加密信封，但同目录缺少 wb_auth_decrypt.py。\n"
+                "  请确认它与本脚本放在同一目录（仓库 workbuddy-checkin/ 下有）。\n"
+                "  若已存在仍报此错，说明该文件依赖的 cryptography 未安装。"
+            )
+        try:
+            return unwrap(value)
+        except Exception as e:
+            raise RuntimeError(
+                "凭据解密失败：%s\n"
+                "  常见原因：客户端换了加密密钥。请重跑 mem_scan.py 重新提取密钥"
+                "（或运行 install_windows.ps1，它会自动判断并重扫）。" % e
+            )
     raise RuntimeError("无法识别的 accessToken 类型: %s" % type(value).__name__)
 
 
-def load_auth_session():
-    """读取本地 auth 文件，返回 (token, uid, nickname)。"""
-    d = auth_dir()
-    info = os.path.join(d, "workbuddy-desktop.info")
+# 客户端可能有多个身份文件：
+#   workbuddy-desktop.info     主身份（www.codebuddy.cn，token 为加密信封）
+#   workbuddy-desktop-ai.info  .ai 身份（www.workbuddy.ai，有时是明文 JWT）
+# 按顺序尝试，取第一个能拿到 token+uid 且未过期的。
+INFO_CANDIDATES = ("workbuddy-desktop.info", "workbuddy-desktop-ai.info")
 
-    if os.path.exists(info + ".logged-out"):
-        raise RuntimeError("检测到 logout marker：WorkBuddy 已登出，请打开客户端重新登录")
-    if not os.path.exists(info):
-        raise RuntimeError("Auth 文件不存在：%s（请打开 WorkBuddy 客户端登录）" % info)
 
-    with open(info, encoding="utf-8") as f:
+def _load_one_info(info_path):
+    """从单个 info 文件解析出 (token, uid, nickname, expires_at)，失败抛异常。"""
+    with open(info_path, encoding="utf-8") as f:
         data = json.load(f)
 
     account = data.get("account") or {}
     auth = data.get("auth") or {}
 
-    # 若顶层 account 不完整，退回 accounts 里 lastLogin=true 的那个
+    # 若顶层 account 不完整，退回 accounts 里 lastLogin=true 的那个。
+    # 兼容两种结构：旧的嵌套 {account:{...}, auth:{...}} 与当前的扁平 account 对象
     if not auth.get("accessToken"):
-        for acc in data.get("accounts", []):
-            if acc.get("account", {}).get("lastLogin") and acc.get("auth", {}).get(
-                "accessToken"
-            ):
-                account = acc["account"]
-                auth = acc["auth"]
+        for acc in data.get("accounts") or []:
+            if not isinstance(acc, dict):
+                continue
+            acc_info = acc.get("account") if isinstance(acc.get("account"), dict) else acc
+            acc_auth = acc.get("auth") if isinstance(acc.get("auth"), dict) else {}
+            if acc_auth.get("accessToken") and acc_info.get("lastLogin"):
+                account, auth = acc_info, acc_auth
                 break
 
     token = _unwrap_token(auth.get("accessToken"))
     uid = account.get("uid")
     if not token or not uid:
-        raise RuntimeError("Auth 文件里没有可用的 accessToken/uid，请重新登录 WorkBuddy")
-
-    expires_at = auth.get("expiresAt") or 0
-    if expires_at and expires_at < time.time() * 1000:
-        raise RuntimeError(
-            "Token 已过期（%s），请打开 WorkBuddy 客户端让它自动刷新"
-            % datetime.fromtimestamp(expires_at / 1000).strftime("%Y-%m-%d")
-        )
+        raise RuntimeError("没有可用的 accessToken/uid")
 
     nickname = account.get("nickname")
     if not isinstance(nickname, str) or not nickname:
         nickname = "uid:%s" % uid
-    return token, uid, nickname, expires_at
+    return token, uid, nickname, auth.get("expiresAt") or 0
+
+
+def load_auth_session():
+    """读取本地 auth 文件，返回 (token, uid, nickname, expires_at)。
+
+    按 INFO_CANDIDATES 顺序尝试：主身份优先，其次 .ai 身份；
+    每个文件单独判定「不存在 / 已登出 / 解密失败 / 已过期」，全失败时汇总原因。
+    """
+    d = auth_dir()
+    tried = []
+    found_any = False
+
+    for name in INFO_CANDIDATES:
+        info = os.path.join(d, name)
+        if not os.path.exists(info):
+            tried.append("%s 不存在" % name)
+            continue
+        found_any = True
+        if os.path.exists(info + ".logged-out"):
+            tried.append("%s 已登出(logout marker)" % name)
+            continue
+        try:
+            token, uid, nickname, expires_at = _load_one_info(info)
+        except Exception as e:
+            tried.append("%s 解析失败(%s)" % (name, str(e)[:60]))
+            continue
+
+        if expires_at and expires_at < time.time() * 1000:
+            tried.append(
+                "%s Token 已过期(%s)"
+                % (name, datetime.fromtimestamp(expires_at / 1000).strftime("%Y-%m-%d"))
+            )
+            continue
+        if name != INFO_CANDIDATES[0]:
+            # 两个 info 可能对应不同账号，回退时必须留痕，否则会签成另一个号而不自知
+            log("主身份不可用，回退使用 %s（uid=%s nick=%s）" % (name, uid, nickname))
+        return token, uid, nickname, expires_at
+
+    if not found_any:
+        raise RuntimeError(
+            "Auth 文件不存在（已查 %s）。请先打开 WorkBuddy 客户端登录一次。"
+            % "、".join(INFO_CANDIDATES)
+        )
+    raise RuntimeError(
+        "没有可用的 auth 凭据。逐个尝试结果：%s。请打开 WorkBuddy 客户端重新登录。"
+        % "；".join(tried)
+    )
 
 
 def make_request(url, token, uid, body=None, timeout=30):
@@ -148,6 +280,17 @@ def make_request(url, token, uid, body=None, timeout=30):
 
 
 WBSWITCH_ACCOUNTS_PATH = os.path.expanduser(r"~\.wb-switch\accounts.json")
+
+# accounts.json 是本机可写文件，其中的 domain 会被拼进请求地址；
+# 只放行官方域名后缀，避免凭据被发往任意域名
+TRUSTED_DOMAIN_SUFFIXES = ("codebuddy.cn", "workbuddy.cn", "workbuddy.ai", "tencent.com")
+
+
+def _is_trusted_domain(dom):
+    d = str(dom or "").strip().lower().split(":")[0].strip("/")
+    if not d:
+        return False
+    return any(d == s or d.endswith("." + s) for s in TRUSTED_DOMAIN_SUFFIXES)
 
 
 def _is_enterprise(acc):
@@ -197,12 +340,16 @@ def multi_account_checkin(args):
             if args.verbose and exp:
                 log("多账号 [%s]：token 剩余 %.1f 天" % (nickname, (exp - now_ms) / 86400000.0))
 
-            # 先走官方主域 copilot.tencent.com；401/403 时退回账号自带 domain
+            # 先走官方主域 copilot.tencent.com；401/403 时退回账号自带 domain（需过白名单）
             base = BASE
             code, res = make_request(STATUS_URL, token, uid)
             if code in (401, 403) and acc.get("domain"):
-                base = "https://" + acc["domain"]
-                code, res = make_request(base + "/billing/meter/checkin-status", token, uid)
+                if _is_trusted_domain(acc["domain"]):
+                    base = "https://" + str(acc["domain"]).strip()
+                    code, res = make_request(base + "/billing/meter/checkin-status", token, uid)
+                else:
+                    log("多账号 [%s]：domain 不在白名单（%s），忽略该字段"
+                        % (nickname, acc.get("domain")))
             if code in (401, 403):
                 log("多账号 [%s]：token 无效（HTTP %s），跳过" % (nickname, code))
                 rc = rc or 1
@@ -316,14 +463,20 @@ def main():
     ap = argparse.ArgumentParser(description="WorkBuddy 每日积分签到（支持多账号）")
     ap.add_argument("--status", action="store_true", help="只查询签到状态，不签到")
     ap.add_argument("--verbose", "-v", action="store_true", help="打印完整响应")
+    ap.add_argument("--no-lock", action="store_true", help="跳过进程互斥（强制运行）")
     args = ap.parse_args()
 
-    # 一、客户端当前登录账号（auth 文件）
-    rc_current = check_current_account(args)
-    # 二、wb-switch 保存的全部账号（与登录状态无关，个人号逐个签、企业号跳过）
-    rc_multi = multi_account_checkin(args)
-
-    return rc_current or rc_multi
+    if not args.no_lock and not acquire_run_lock():
+        log("已有另一个签到实例在运行（锁被占用），本次跳过以免日志交错")
+        return 0
+    try:
+        # 一、客户端当前登录账号（auth 文件）
+        rc_current = check_current_account(args)
+        # 二、wb-switch 保存的全部账号（与登录状态无关，个人号逐个签、企业号跳过）
+        rc_multi = multi_account_checkin(args)
+        return rc_current or rc_multi
+    finally:
+        release_run_lock()
 
 
 if __name__ == "__main__":

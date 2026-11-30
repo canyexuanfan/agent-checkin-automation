@@ -2,7 +2,7 @@
 """WorkBuddy 宠物旅行多账号闭环：遍历 wb-switch 全部个人账号，逐个「先领后派」。
 
 与 wb_checkin.py 的 multi_account_checkin 同源思路：
-  凭据源 = ~/.wb-switch/accounts.json（本机 WorkBuddy 工具保存的 access_token/uid/domain），
+  凭据源 = C:\\Users\\<user>\\.wb-switch\\accounts.json（明文 access_token/uid/domain），
   与客户端当前登录状态完全解耦；企业账号无旅行机制，跳过。
 与 buddy_station.py 的 travel_auto 同样的安全约束：
   派遣前必须确认 daily_limit_reached 为假；旅行中/达上限一律跳过，绝不发多余写请求。
@@ -24,8 +24,13 @@ CLAIM_PATH = "/activity/growth/buddy/travel/claim"
 DEPART_PATH = "/activity/growth/buddy/travel/depart"
 CONFIG_PATH = "/activity/growth/buddy/travel/config"
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "multi_travel.log")
-# 可选的 token 信封解密助手：放在本脚本同目录即可，没有则只支持明文 token
-DECRYPT_HELPER_DIR = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# 解密助手（wb_auth_decrypt.py）与本脚本同目录，或与本仓库的 workbuddy-checkin/ 同级时都能找到。
+# 仓库里只在 workbuddy-checkin/ 放一份，避免双份维护。
+DECRYPT_HELPER_DIRS = (
+    _HERE,
+    os.path.join(_HERE, "..", "workbuddy-checkin"),
+)
 
 
 def log(msg):
@@ -39,14 +44,22 @@ def _unwrap_token(value):
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        if DECRYPT_HELPER_DIR not in sys.path:
-            sys.path.insert(0, DECRYPT_HELPER_DIR)
-        try:
-            from wb_auth_decrypt import unwrap
-            return unwrap(value)
-        except Exception as exc:
-            log("token 解密失败：%s" % exc)
-            return None
+        last_err = None
+        for d in DECRYPT_HELPER_DIRS:
+            d = os.path.abspath(d)
+            if not os.path.exists(os.path.join(d, "wb_auth_decrypt.py")):
+                continue
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            try:
+                from wb_auth_decrypt import unwrap
+                return unwrap(value)
+            except Exception as exc:
+                last_err = exc
+                break
+        log("token 解密失败（需同目录或 ../workbuddy-checkin/ 下有 wb_auth_decrypt.py + protector.json）：%s"
+            % last_err)
+        return None
     return None
 
 
@@ -58,8 +71,22 @@ def _is_enterprise(acc):
     return bool(pr.get("enterpriseId")) or pr.get("type") in ("ultimate", "enterprise")
 
 
+# fallback_domain 来自本机可写的 ~\.wb-switch\accounts.json，只放行官方域名后缀，
+# 避免 access_token 被发往任意域名
+TRUSTED_DOMAIN_SUFFIXES = ("codebuddy.cn", "workbuddy.cn", "workbuddy.ai", "tencent.com")
+
+
+def _is_trusted_domain(dom):
+    d = str(dom or "").strip().lower().split(":")[0].strip("/")
+    if not d:
+        return False
+    return any(d == s or d.endswith("." + s) for s in TRUSTED_DOMAIN_SUFFIXES)
+
+
 def api(domain, token, path, method="GET", payload=None):
     """调旅行接口，返回 (http_status, json_body)。GET 不带体，POST 带 JSON。"""
+    if not _is_trusted_domain(domain):
+        return 0, {"code": -1, "msg": "domain 不在白名单：" + str(domain)}
     url = "https://" + domain + path
     body = json.dumps(payload if payload is not None else {}).encode("utf-8") if method == "POST" else None
     req = urllib.request.Request(url, data=body, method=method)
