@@ -149,6 +149,14 @@ def release_run_lock():
     _lock_fp = None
 
 
+class CredentialDecryptError(RuntimeError):
+    """凭据解密失败（缺密钥/密钥过期/缺依赖）。
+
+    与「身份失效」区分开：这类错误是部署问题，不该触发回退到另一个身份，
+    否则会静默签成 .ai 那个账号，而主号漏签且日志看不出异常。
+    """
+
+
 def _unwrap_token(value):
     """兼容新旧 auth 格式：明文字符串直接返回；{\"$wbEncrypted\":1,...} 信封自动解密。"""
     if isinstance(value, str):
@@ -159,7 +167,7 @@ def _unwrap_token(value):
         try:
             from wb_auth_decrypt import unwrap
         except ImportError:
-            raise RuntimeError(
+            raise CredentialDecryptError(
                 "凭据是加密信封，但同目录缺少 wb_auth_decrypt.py。\n"
                 "  请确认它与本脚本放在同一目录（仓库 workbuddy-checkin/ 下有）。\n"
                 "  若已存在仍报此错，说明该文件依赖的 cryptography 未安装。"
@@ -167,11 +175,13 @@ def _unwrap_token(value):
         try:
             return unwrap(value)
         except Exception as e:
-            raise RuntimeError(
-                "凭据解密失败：%s\n"
-                "  常见原因：客户端换了加密密钥。请重跑 mem_scan.py 重新提取密钥"
-                "（或运行 install_windows.ps1，它会自动判断并重扫）。" % e
-            )
+            msg = str(e)
+            # 底层已给出具体原因（缺密钥/缺依赖）时不再重复提示，避免两层包装堆叠
+            hint = ""
+            if "protector.json" not in msg and "cryptography" not in msg:
+                hint = ("\n  常见原因：客户端换了加密密钥。"
+                        "请重跑 mem_scan.py 重新提取（或运行 install_windows.ps1，它会自动判断并重扫）。")
+            raise CredentialDecryptError("凭据解密失败：%s%s" % (msg, hint))
     raise RuntimeError("无法识别的 accessToken 类型: %s" % type(value).__name__)
 
 
@@ -234,8 +244,18 @@ def load_auth_session():
             continue
         try:
             token, uid, nickname, expires_at = _load_one_info(info)
+        except CredentialDecryptError as e:
+            # 部署问题（缺密钥/缺依赖/密钥轮换）——就地停下修，不要回退。
+            # 回退会用另一个账号的 token 去签到，主号漏签且日志只写一行"已回退"，
+            # 极易被当成正常。
+            raise CredentialDecryptError(
+                "%s 解密失败，已停止（不回退到其它身份，避免签成另一个账号）：\n%s\n"
+                "  修好后重跑即可；若确实想改用另一个身份，先处理掉这个 info 文件。"
+                % (name, e)
+            )
         except Exception as e:
-            tried.append("%s 解析失败(%s)" % (name, str(e)[:60]))
+            # 只取首行：解密失败时异常里带多行修复指引，塞进汇总会杂乱
+            tried.append("%s 解析失败(%s)" % (name, str(e).splitlines()[0][:90]))
             continue
 
         if expires_at and expires_at < time.time() * 1000:
@@ -245,8 +265,13 @@ def load_auth_session():
             )
             continue
         if name != INFO_CANDIDATES[0]:
-            # 两个 info 可能对应不同账号，回退时必须留痕，否则会签成另一个号而不自知
-            log("主身份不可用，回退使用 %s（uid=%s nick=%s）" % (name, uid, nickname))
+            # 两个 info 可能对应不同账号，回退时必须留痕，否则会签成另一个号而不自知。
+            # 同时带上主身份失败原因：否则新机缺 protector.json 时会一路走到 HTTP 401，
+            # 让人误以为「token 失效要重新登录」，实际该做的是补齐解密密钥。
+            log(
+                "主身份不可用（%s）；已回退使用 %s（uid=%s nick=%s）"
+                % (tried[-1] if tried else "原因未知", name, uid, nickname)
+            )
         return token, uid, nickname, expires_at
 
     if not found_any:

@@ -50,7 +50,23 @@ def unwrap(value):
     if not isinstance(value, dict) or not value.get('envelope'):
         raise RuntimeError('无法识别的 accessToken 类型: %s' % type(value).__name__)
 
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    if not os.path.exists(_PROTECTOR):
+        raise RuntimeError(
+            '缺少解密密钥 protector.json（查找位置：%s）。\n'
+            '  Windows：运行 install_windows.ps1，它会调用 mem_scan.py 自动提取；\n'
+            '           也可单独执行 mem_scan.py（需客户端正在运行且已登录）。\n'
+            '  macOS：mem_scan.py 是 Win32 实现无法运行，需手工提供该文件，\n'
+            '         格式 {"atRestSecretKey": "<44 字符 base64>", "keyId": "<16 位 hex>"}。'
+            % _PROTECTOR
+        )
+
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        raise RuntimeError(
+            '缺少依赖 cryptography，无法解密凭据。请安装后重试：\n'
+            '  <python.exe> -m pip install --user cryptography'
+        )
 
     with open(_PROTECTOR, 'r', encoding='utf-8') as f:
         secret = json.load(f)['atRestSecretKey']
