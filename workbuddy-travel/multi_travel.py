@@ -14,6 +14,7 @@ import random
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import datetime
 
@@ -76,8 +77,25 @@ def _is_enterprise(acc):
 TRUSTED_DOMAIN_SUFFIXES = ("codebuddy.cn", "workbuddy.cn", "workbuddy.ai", "tencent.com")
 
 
+def _host_of(dom):
+    """取出主机名，容忍 "www.x.cn" / "https://www.x.cn" / "https://www.x.cn/" 三种写法。
+
+    旧实现用 split(":")[0] 取域名，遇到带协议的串会得到 "https"，
+    于是合法域名被判为「不在白名单」——2026-12-02 旅行全账号失败就是这个原因。
+    """
+    s = str(dom or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        s = "https://" + s
+    try:
+        return (urllib.parse.urlsplit(s).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def _is_trusted_domain(dom):
-    d = str(dom or "").strip().lower().split(":")[0].strip("/")
+    d = _host_of(dom)
     if not d:
         return False
     return any(d == s or d.endswith("." + s) for s in TRUSTED_DOMAIN_SUFFIXES)
@@ -85,9 +103,12 @@ def _is_trusted_domain(dom):
 
 def api(domain, token, path, method="GET", payload=None):
     """调旅行接口，返回 (http_status, json_body)。GET 不带体，POST 带 JSON。"""
-    if not _is_trusted_domain(domain):
+    host = _host_of(domain)
+    if not _is_trusted_domain(host):
         return 0, {"code": -1, "msg": "domain 不在白名单：" + str(domain)}
-    url = "https://" + domain + path
+    # 用剥过协议的主机名拼 URL：调用方偶尔会传带 https:// 的串，
+    # 直接拼会变成 https://https://…（旧版即便白名单放行也会请求失败）。
+    url = "https://" + host + path
     body = json.dumps(payload if payload is not None else {}).encode("utf-8") if method == "POST" else None
     req = urllib.request.Request(url, data=body, method=method)
     req.add_header("Authorization", "Bearer " + (token or ""))
@@ -106,10 +127,12 @@ def api(domain, token, path, method="GET", payload=None):
 
 def travel_auto_for_account(nickname, token, fallback_domain):
     """单账号旅行闭环。返回行为摘要字符串。"""
-    domain = TRAVEL_DOMAIN
+    # 账号自己的 domain 就是它 token 的签发域。5.12.2 起客户端整体切到 www.codebuddy.cn，
+    # 若仍先打写死的 www.workbuddy.cn，每个账号都要白吃一次 401 再回退。
+    domain = fallback_domain or TRAVEL_DOMAIN
     st, body = api(domain, token, STATUS_PATH)
-    if st in (401, 403) and fallback_domain:
-        domain = fallback_domain
+    if st in (401, 403) and domain != TRAVEL_DOMAIN:
+        domain = TRAVEL_DOMAIN
         st, body = api(domain, token, STATUS_PATH)
     if st != 200 or not isinstance(body, dict) or body.get("code") != 0:
         return "查询旅行状态失败（HTTP %s, code %s, %s）" % (
@@ -189,7 +212,7 @@ def main():
                 rc = rc or 1
                 continue
             log("多账号 [%s]：%s" % (nickname, travel_auto_for_account(
-                nickname, token, ("https://" + acc["domain"]).strip() if acc.get("domain") else None)))
+                nickname, token, acc.get("domain") or None)))
         except Exception as exc:  # noqa: BLE001
             log("多账号 [%s]：异常 %r（继续下一个）" % (nickname, exc))
             rc = rc or 1
