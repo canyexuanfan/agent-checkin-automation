@@ -28,6 +28,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
@@ -311,8 +312,26 @@ WBSWITCH_ACCOUNTS_PATH = os.path.expanduser(r"~\.wb-switch\accounts.json")
 TRUSTED_DOMAIN_SUFFIXES = ("codebuddy.cn", "workbuddy.cn", "workbuddy.ai", "tencent.com")
 
 
+def _host_of(dom):
+    """取出主机名，容忍 "www.x.cn" / "https://www.x.cn" / 带端口 等写法。
+
+    原实现用 split(":")[0] 取域名，遇到带协议的串会得到 "https"，
+    合法域名被判为不在白名单（workbuddy-travel 就因此全账号失败过）。
+    本脚本当前传入的 domain 不带协议所以没暴露，但来源是本机可写文件，不能赌格式。
+    """
+    s = str(dom or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        s = "https://" + s
+    try:
+        return (urllib.parse.urlsplit(s).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def _is_trusted_domain(dom):
-    d = str(dom or "").strip().lower().split(":")[0].strip("/")
+    d = _host_of(dom)
     if not d:
         return False
     return any(d == s or d.endswith("." + s) for s in TRUSTED_DOMAIN_SUFFIXES)
@@ -370,7 +389,8 @@ def multi_account_checkin(args):
             code, res = make_request(STATUS_URL, token, uid)
             if code in (401, 403) and acc.get("domain"):
                 if _is_trusted_domain(acc["domain"]):
-                    base = "https://" + str(acc["domain"]).strip()
+                    # 用剥过协议的主机名拼，避免 domain 自带 https:// 时拼成 https://https://…
+                    base = "https://" + _host_of(acc["domain"])
                     code, res = make_request(base + "/billing/meter/checkin-status", token, uid)
                 else:
                     log("多账号 [%s]：domain 不在白名单（%s），忽略该字段"
