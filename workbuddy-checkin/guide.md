@@ -158,9 +158,11 @@ X-User-Id: {uid}
 
 脚本只在本地读这个文件，不往任何地方上传。
 
-### 五之二、多账号：自带账号库，不依赖 WorkBuddy Switch
+### 五之二、多账号：自带账号库，实现不再依赖 WorkBuddy Switch
 
-从 2026-12 起，多账号不再需要 `WorkBuddy Switch`（`~\.wb-switch\accounts.json`）。本目录自带一套完整的账号管理：**扫码登录 + 凭据保存 + 自动续期**，端点与参数与官方客户端一致（协议实现参考开源项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch)）。
+从 2026-12 起，多账号的**登录与凭据不再来自** `WorkBuddy Switch`（`~\.wb-switch\accounts.json`）——这样切换账号、客户端升级、token 刷新都不会再让签到/旅行因 401 断掉。本目录自带一套完整的账号管理：**扫码登录 + 凭据保存 + 自动续期**，端点与参数与官方客户端一致（协议实现参考开源项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch)）。
+
+> 注意：这是**解除凭据耦合**，不是让你卸载那个工具。WorkBuddy Switch 仍是很好用的账号/项目切换器与积分查看器，你可以照常使用，两边不再共享 token、互不影响。
 
 **扫码添加账号**
 

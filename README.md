@@ -17,7 +17,7 @@
 
 ## 多账号：自带登录与续期
 
-`workbuddy-checkin/` 内置一套账号管理，**可以完全脱离 WorkBuddy Switch 独立运行**：
+`workbuddy-checkin/` 内置一套账号管理，**凭据完全不依赖 WorkBuddy Switch，可独立运行**（那个工具本身仍可照常用于切换账号/项目、查看积分，两者不再共享 token）：
 
 ```bash
 python workbuddy-checkin/account_login.py --as 17      # 扫码添加账号（个人号通道）
