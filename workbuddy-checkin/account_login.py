@@ -8,7 +8,7 @@
     打开 authUrl，用户扫码
     GET  /v2/plugin/auth/token?state=                -> accessToken + refreshToken
 
-因此只要扫一次码，之后靠 wb_api.refresh() 自动续期，不需要 wb-switch。
+因此只要扫一次码，之后靠 wb_api.refresh() 自动续期，无需任何外部凭据来源。
 
 用法：
     python account_login.py --as 17          # 扫码添加/更新账号 17

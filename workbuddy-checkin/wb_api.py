@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """WorkBuddy 官方插件网关协议（登录 / 换 token / 刷新）。
 
-协议来源：changexbc/workbuddy-switch 开源实现
-  crates/wb-switch-core/src/modules/oauth.rs    —— 扫码登录三步
-  crates/wb-switch-core/src/modules/refresh.rs  —— token 刷新
-  crates/wb-switch-core/src/modules/config.rs   —— 端点与档位常量
+协议出处（仅注明参数来源，本项目运行时不依赖该程序，也不读它的任何文件）：
+  github.com/changexbc/workbuddy-switch
+  oauth.rs —— 扫码登录三步；refresh.rs —— token 刷新；config.rs —— 端点与档位常量
 
 三步登录（与官方客户端完全一致，不经过浏览器抓包）：
   1. POST /v2/plugin/auth/state?platform=workbuddy
@@ -18,7 +17,7 @@
   必须同时带 X-Refresh-Token 与 X-Auth-Refresh-Source: plugin，
   否则网关按“另一个 client 来源”判 invalid_grant（正是之前踩的坑）。
 
-因此本机**不需要** wb-switch，也不需要 Keycloak 直连。
+凭据只来自本目录 vault.json，与客户端登录态、第三方工具均无关，也不需 Keycloak 直连。
 """
 import json
 import time

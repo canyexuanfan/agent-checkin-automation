@@ -86,7 +86,7 @@ def main():
         out = "EXCEPTION: %r" % (e,)
     with open(LOG, "a", encoding="utf-8") as f:
         f.write("\n===== %s =====\n%s%s\n" % (ts, head, out))
-    # 第二步：wb-switch 全部个人账号的旅行闭环（先领后派，企业号自动跳过）
+    # 第二步：账号库中全部个人账号的旅行闭环（先领后派，企业号自动跳过）
     # 主账号重复跑一次是幂等的（旅行中/达上限会被跳过），保证不漏任何账号。
     try:
         subprocess.run([PY, MULTI], capture_output=True, text=True,

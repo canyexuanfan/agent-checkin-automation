@@ -305,9 +305,7 @@ def make_request(url, token, uid, body=None, timeout=30):
             return e.code, {"code": -1, "msg": raw[:300]}
 
 
-WBSWITCH_ACCOUNTS_PATH = os.path.expanduser(r"~\.wb-switch\accounts.json")
-
-# accounts.json 是本机可写文件，其中的 domain 会被拼进请求地址；
+# 账号库是本机可写文件，其中的 domain 会被拼进请求地址；
 # 只放行官方域名后缀，避免凭据被发往任意域名
 TRUSTED_DOMAIN_SUFFIXES = ("codebuddy.cn", "workbuddy.cn", "workbuddy.ai", "tencent.com")
 
@@ -338,7 +336,7 @@ def _is_trusted_domain(dom):
 
 
 def _is_enterprise(acc):
-    """企业账号没有签到机制（wb-switch 实测报“企业账号不支持该操作”），跳过。"""
+    """企业账号没有签到机制（官方实测报“企业账号不支持该操作”），跳过。"""
     if acc.get("enterpriseId") or acc.get("enterprise_id"):
         return True
     pr = acc.get("profile_raw") or {}
@@ -346,34 +344,26 @@ def _is_enterprise(acc):
 
 
 def _load_multi_accounts():
-    """多账号凭据来源：优先自有账号库 vault.json，回退 wb-switch accounts.json。
+    """多账号凭据来源：自有账号库 vault.json（唯一来源）。
 
-    vault 由本目录的 account_login.py 扫码维护，刷新也由本脚本负责（wb_api），
-    不再依赖 wb-switch 是否在运行、是否已经回读客户端。
+    vault 由本目录的 account_login.py 扫码维护，token 刷新也由本脚本负责
+    （wb_api → 官方 /v2/plugin/auth/token/refresh），与任何外部程序无关。
     """
     try:
         import vault as _vault
-        accs = _vault.all_accounts()
-        if accs:
-            return accs, "vault"
+        return _vault.all_accounts(), "vault"
     except Exception as e:
-        log("多账号：读取自有账号库失败（%s），回退 accounts.json" % e)
-    if os.path.exists(WBSWITCH_ACCOUNTS_PATH):
-        try:
-            with open(WBSWITCH_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
-                return json.load(f), "wb-switch"
-        except Exception as e:
-            log("多账号：读取 accounts.json 失败：%s" % e)
-    return [], None
+        log("多账号：读取自有账号库失败：%s" % e)
+        return [], None
 
 
 
 def _client_token_for(uid):
     """客户端当前登录身份正是这个 uid 时，返回 auth 文件里的最新 token，否则 None。
 
-    wb-switch 的 accounts.json 是它自己的副本，不会回读客户端；客户端一刷新
-    （升级或重新登录后服务端还会吊销旧 refresh token），副本就成了死 token。
-    这里只在 401 时做只读兜底，不回写 accounts.json，避免和 wb-switch 抢写。
+    账号库里的 token 由 wb_api 自行续期；万一续期被服务端拒绝，而该账号
+    恰是客户端当前登录身份，就用客户端 auth 文件里的 token 重试一次，
+    避免整个账号漏签。只读，不回写任何文件。
     """
     try:
         token, cuid, _nick, _exp = load_auth_session()
@@ -385,13 +375,12 @@ def _client_token_for(uid):
 def multi_account_checkin(args):
     """遍历账号库里的全部账号逐个签到，与客户端当前登录状态无关。
 
-    凭据来源：自有 vault.json（account_login.py 扫码维护）优先，
-    缺失时回退 wb-switch 的 accounts.json。token 由本脚本用官方
+    凭据来源：自有 vault.json（account_login.py 扫码维护）。token 由本脚本用官方
     /v2/plugin/auth/token/refresh 自行续期，不需要任何外部程序。
     """
     accounts, source = _load_multi_accounts()
     if not accounts:
-        log("多账号：没有可用账号（vault.json 与 accounts.json 均为空/不存在）")
+        log("多账号：账号库为空（vault.json 不存在或没有账号）")
         return 0
     if args.verbose:
         log("多账号：凭据来源 = %s，共 %d 个账号" % (source, len(accounts)))
@@ -442,9 +431,8 @@ def multi_account_checkin(args):
                     log("多账号 [%s]：domain 不在白名单（%s），忽略该字段"
                         % (nickname, acc.get("domain")))
             if code in (401, 403):
-                # 兜底：wb-switch 的 accounts.json 不会回读客户端，客户端刷新
-                # （或升级时重新登录被服务端吊销旧 refresh token）之后，这份副本
-                # 就永久 401。若该账号正是客户端当前登录身份，用 auth 文件里
+                # 兜底：续期万一被服务端拒绝（例如该账号在别处重新登录、旧会话被吊销），
+                # token 就是死的。若该账号正是客户端当前登录身份，用 auth 文件里
                 # 的最新 token 重试一次，避免整个账号漏签。
                 fresh = _client_token_for(uid)
                 if fresh and fresh != token:
@@ -459,7 +447,7 @@ def multi_account_checkin(args):
                         rc = rc or 1
                         continue
                     log(
-                        "多账号 [%s]：accounts.json 里的 token 已失效，已回读客户端 auth 文件的最新 token"
+                        "多账号 [%s]：账号库 token 已失效，已回读客户端 auth 文件的最新 token"
                         % nickname
                     )
                 else:
@@ -584,7 +572,7 @@ def main():
     try:
         # 一、客户端当前登录账号（auth 文件）
         rc_current = check_current_account(args)
-        # 二、wb-switch 保存的全部账号（与登录状态无关，个人号逐个签、企业号跳过）
+        # 二、账号库里的全部账号（与登录状态无关，个人号逐个签、企业号跳过）
         rc_multi = multi_account_checkin(args)
         return rc_current or rc_multi
     finally:

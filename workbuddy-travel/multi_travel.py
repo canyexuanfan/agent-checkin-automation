@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""WorkBuddy 宠物旅行多账号闭环：遍历 wb-switch 全部个人账号，逐个「先领后派」。
+"""WorkBuddy 宠物旅行多账号闭环：遍历账号库里的全部个人账号，逐个「先领后派」。
 
 与 wb_checkin.py 的 multi_account_checkin 同源思路：
-  凭据源 = C:\\Users\\<user>\\.wb-switch\\accounts.json（明文 access_token/uid/domain），
-  与客户端当前登录状态完全解耦；企业账号无旅行机制，跳过。
+  凭据源 = 自有账号库 vault.json（account_login.py 扫码维护，wb_api 负责续期），
+  与客户端当前登录状态、与任何第三方切换工具都无关；企业账号无旅行机制，跳过。
 与 buddy_station.py 的 travel_auto 同样的安全约束：
   派遣前必须确认 daily_limit_reached 为假；旅行中/达上限一律跳过，绝不发多余写请求。
 日志追加写 multi_travel.log（UTF-8），由 travel_auto.py 在 buddy_station 主账号闭环之后调用。
@@ -18,7 +18,6 @@ import urllib.parse
 import urllib.request
 import datetime
 
-WBSWITCH_ACCOUNTS_PATH = os.path.expanduser(r"~\.wb-switch\accounts.json")
 TRAVEL_DOMAIN = "www.workbuddy.cn"
 STATUS_PATH = "/activity/growth/buddy/travel/status"
 CLAIM_PATH = "/activity/growth/buddy/travel/claim"
@@ -76,26 +75,18 @@ def _is_enterprise(acc):
 
 
 def _load_accounts():
-    """优先自有账号库 vault.json，回退 wb-switch accounts.json。返回 (列表, 来源)。"""
+    """唯一凭据源：自有账号库 vault.json。返回 (列表, 来源)。"""
     if WB_CHECKIN_DIR not in sys.path:
         sys.path.insert(0, WB_CHECKIN_DIR)
     try:
         import vault
-        accs = vault.all_accounts()
-        if accs:
-            return accs, "vault"
+        return (vault.all_accounts() or []), "vault"
     except Exception as exc:  # noqa: BLE001
-        log("多账号旅行：读取自有账号库失败（%r），回退 accounts.json" % (exc,))
-    if os.path.exists(WBSWITCH_ACCOUNTS_PATH):
-        try:
-            with open(WBSWITCH_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
-                return json.load(f), "wb-switch"
-        except Exception as exc:  # noqa: BLE001
-            log("多账号旅行：读取 accounts.json 失败：%s" % exc)
-    return [], None
+        log("多账号旅行：读取自有账号库失败 %r" % (exc,))
+        return [], None
 
 
-# fallback_domain 来自本机可写的 ~\.wb-switch\accounts.json，只放行官方域名后缀，
+# fallback_domain 来自本机可写的账号库，只放行官方域名后缀，
 # 避免 access_token 被发往任意域名
 TRUSTED_DOMAIN_SUFFIXES = ("codebuddy.cn", "workbuddy.cn", "workbuddy.ai", "tencent.com")
 
@@ -205,7 +196,7 @@ def travel_auto_for_account(nickname, token, fallback_domain):
 
 
 def main():
-    # 密钥自愈：解 accounts.json 里的 token 信封要用「当前有效」的 at-rest 密钥。
+    # 密钥自愈：解 token 信封要用「当前有效」的 at-rest 密钥。
     # supervisor 会在主任务失败时直接补跑本脚本（不经过 travel_auto.py），
     # 所以自愈必须在这里也做一次，否则客户端轮换密钥后单独补跑会解密失败。
     try:
@@ -220,7 +211,7 @@ def main():
 
     accounts, source = _load_accounts()
     if not accounts:
-        log("多账号旅行：没有可用账号（vault.json 与 accounts.json 均为空/不存在），跳过")
+        log("多账号旅行：账号库为空（vault.json 不存在或没有账号），跳过")
         return 0
     log("多账号旅行：凭据来源=%s，共 %d 个账号" % (source, len(accounts)))
 

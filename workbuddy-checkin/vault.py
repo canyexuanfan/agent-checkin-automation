@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""账号库：签到/旅行脚本自有的多账号凭据存储（替代 ~\\.wb-switch\\accounts.json）。
+"""账号库：签到/旅行脚本自有的多账号凭据存储（vault.json）。
 
 设计要点
 --------
@@ -182,7 +182,7 @@ def ensure_fresh(acc, lazy_hours=24):
 
 
 def migrate_accounts_json(path):
-    """把 wb-switch 的 accounts.json 一次性导入自有账号库（幂等，可重复执行）。"""
+    """把旧版 accounts.json 格式的账号文件一次性导入自有账号库（幂等，可重复执行）。"""
     import sys
     try:
         sys.path.insert(0, HERE)
@@ -218,7 +218,7 @@ def migrate_accounts_json(path):
             "last_login_at": a.get("refreshedAt"),
             "status": "ok" if rt else "no_refresh_token",
             "alias": (a.get("nickname") or ""),
-            "imported_from": "wb-switch",
+            "imported_from": "legacy-accounts-json",
         }
         upsert(rec)
         n += 1

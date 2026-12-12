@@ -155,9 +155,9 @@ if ($SkipTestRun) {
 # ---------- 摘要 ----------
 Info "完成。任务名：$TaskName（每天 $Time）"
 Info "日志：$Log"
-$WbSwitch = Join-Path $env:USERPROFILE ".wb-switch\accounts.json"
-if (Test-Path $WbSwitch) {
-    Info "多账号：已检测到 wb-switch 凭据，将同时签多个账号"
+$Vault = Join-Path $PSScriptRoot "vault.json"
+if (Test-Path $Vault) {
+    Info "多账号：已检测到账号库 vault.json，将同时签多个账号"
 } else {
-    Warn "未检测到 ~\.wb-switch\accounts.json，本次只签客户端当前登录账号（多账号需另装 wb-switch 并登录各账号）"
+    Warn "未检测到 vault.json，本次只签客户端当前登录账号。多账号请先扫码添加：python account_login.py --as 别名"
 }
