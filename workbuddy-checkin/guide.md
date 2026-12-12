@@ -118,8 +118,10 @@ python3 ~/tools/wb-checkin/wb_checkin.py --verbose
 
 | 用途 | 地址 |
 |------|------|
-| 查签到状态 | `https://copilot.tencent.com/billing/meter/checkin-status` |
+| 查签到状态 | `https://copilot.tencent.com/v2/billing/meter/checkin-activity-status` |
 | 执行签到 | `https://copilot.tencent.com/billing/meter/daily-checkin` |
+
+> 状态接口只认带 `/v2/` 的那个。旧的 `/billing/meter/checkin-status` 已废弃，仍会回 200 + `code:0`，但数据是 `active:false` / 全 0 的占位值（详见第六节第 2 条）。签到接口新旧前缀都能用，保持旧路径。
 
 请求头三个：
 
@@ -220,9 +222,11 @@ vault.migrate_accounts_json(r"D:\path\to\accounts.json")
 **1. 网上的手册是 Mac 路径，Windows 完全对不上**
 Windows 没有 `~/Library/Application Support`，实际在 `%LOCALAPPDATA%\CodeBuddyExtension`。照抄 Mac 路径会一直报「Auth 文件不存在」。
 
-**2. 状态接口是失真的，不能拿它判断今天签没签**
-实测 `checkin-status` 一直返回 `today_checked_in: false`、`total_credits: 0`、`streak_days: 0`，但签到接口返回的却是「连续 6 天」。原因是活动 `active: false` 时这些字段不回填。
-**所以脚本不看状态，直接调签到接口**，靠返回码判断结果。
+**2. 状态接口有新旧两个，旧的已废弃（2026-12-12 更正）**
+旧 `checkin-status` 现在对**任何**账号都返回 `today_checked_in: false`、`total_credits: 0`、`streak_days: 0`——连签 72/74 天的老号也一样，HTTP 还是 200、业务码还是 0，所以看上去完全正常，只是数据是假的。真数据只在 `/v2/billing/meter/checkin-activity-status`（三个域 copilot.tencent.com / www.codebuddy.cn / www.workbuddy.cn 实测返回一致）。
+早先这里记的是「活动 `active:false` 时字段不回填，所以脚本不看状态」——那个结论是错的，实际是接口漂移，不是活动状态问题。现在脚本优先打新接口，新接口不通才回退旧接口，并在日志里写明「该接口返回占位数据，仅供参考」。
+
+**为什么这条值得记**：假数据不会报错，只会让日志每天写一句「今日已签到=False 总积分=0」，看起来像没签到、实际签了；反过来若有天真漏签，也照样看不出异常。
 
 **3. 重复签到返回的是 HTTP 400，不是 200**
 业务码 10001「今天已签到」。写脚本时如果只处理 2xx，这里会当成失败报错。脚本对 400 也解析 JSON，把 10001 当成功。
@@ -270,9 +274,10 @@ launchctl list | grep wbcheckin
 
 ## 八、还没做的
 
-- **token 自动刷新**：现在到期得手动开一次客户端。客户端的 refresh 机制没逆向，`refreshToken` 有效期 90 天，理论上能在脚本里自己刷，要花时间研究签发端。
 - **积分余额查询**：`/billing/meter/get-user-resource` 这个接口没试过。
 - **签到成功推个通知**：现在只写日志，没主动告诉你。
+
+> token 自动刷新已经做了：`vault.py` + `wb_api.py` 会在每次运行前把快过期的账号续上（见第五节之二），不再需要手动开客户端。
 
 ---
 

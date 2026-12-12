@@ -36,6 +36,7 @@ python workbuddy-checkin/account_login.py --refresh    # 刷新全部账号
 2. **失败不重试**：签到请求失败立即收手，交给巡检在下一个触发点补跑（防风控的关键纪律）
 3. **零依赖**：全部使用 Python 标准库（个别脚本需要 `cryptography` 做本地解密）
 4. **本地凭据不出门**：所有凭据文件都在 `.gitignore` 中，脚本只在本机读取
+5. **接口漂移防护**：状态类接口一律走统一入口（先新端点、失败才回退旧端点，并在日志标明数据来源）。废弃接口最危险的形态是「HTTP 200 + 业务码 0 + 全部字段为 0」——看起来完全正常，实际是占位数据（WorkBuddy 的 `/billing/meter/checkin-status` 就是这样，2026-12-12 已改用 `/v2/billing/meter/checkin-activity-status`）
 
 ## 快速开始
 

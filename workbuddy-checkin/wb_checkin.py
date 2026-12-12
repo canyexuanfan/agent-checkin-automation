@@ -39,8 +39,20 @@ except Exception:
     pass
 
 BASE = "https://copilot.tencent.com"
-STATUS_URL = BASE + "/billing/meter/checkin-status"
-CHECKIN_URL = BASE + "/billing/meter/daily-checkin"
+
+# 2026-12-12 实测：旧状态接口 /billing/meter/checkin-status 已废弃——
+# 对任何账号（连签 72/74 天的老号也一样）都返回
+# {"active":false,"today_checked_in":false,"total_credits":0,"streak_days":0,...} 的占位数据，
+# 日志里那句「今日已签到=False 总积分=0」就是它给的假象。
+# 真数据只在 /v2/billing/meter/checkin-activity-status（同样 POST + Bearer + X-User-Id，
+# 且在 copilot.tencent.com / www.codebuddy.cn / www.workbuddy.cn 三个域返回一致）。
+STATUS_PATH = "/v2/billing/meter/checkin-activity-status"
+STATUS_PATH_LEGACY = "/billing/meter/checkin-status"
+# 注意：状态请求一律走 fetch_status()，不要再单独拼 STATUS_* 常量——
+# 否则回退逻辑会被绕过，又可能读到旧接口的占位数据。
+# 签到写接口新旧前缀都能用（实测两前缀对已签账号都答 10001「今天已签到」），保持原路径。
+CHECKIN_PATH = "/billing/meter/daily-checkin"
+CHECKIN_URL = BASE + CHECKIN_PATH
 
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkin.log")
 
@@ -287,7 +299,13 @@ def load_auth_session():
 
 
 def make_request(url, token, uid, body=None, timeout=30):
-    """发 POST，返回 (http_status, json_body)。非 2xx 也解析业务 JSON。"""
+    """发 POST，返回 (http_status, json_body)。非 2xx 也解析业务 JSON。
+
+    网络层失败（DNS、连接拒绝、超时）统一折成 status=0 + code=-1 返回，
+    不抛异常：签到脚本是计划任务常驻跑的，网络抖动不该让整轮直接崩栈
+    （2026-12-12 实测：原来只处理 HTTPError，ConnectionRefused 会把单账号
+    整条路径炸掉，多账号循环里的账号也跟着本轮无结果）。
+    """
     payload = json.dumps(body if body is not None else {}).encode("utf-8")
     req = urllib.request.Request(url, data=payload, method="POST")
     req.add_header("Authorization", "Bearer " + token)
@@ -303,6 +321,34 @@ def make_request(url, token, uid, body=None, timeout=30):
             return e.code, json.loads(raw)
         except Exception:
             return e.code, {"code": -1, "msg": raw[:300]}
+    except urllib.error.URLError as e:
+        return 0, {"code": -1, "msg": "网络错误：%s" % (getattr(e, "reason", e),)}
+    except Exception as e:
+        return 0, {"code": -1, "msg": "%s: %s" % (type(e).__name__, e)}
+
+
+def fetch_status(base, token, uid):
+    """查签到状态，返回 (http_code, body, 实际使用的 path)。
+
+    统一入口，避免各分支各写一份 URL：
+      1. 先打新接口 /v2/billing/meter/checkin-activity-status —— 只有它给真数据；
+      2. 新接口非 2xx 或业务码非 0 时，回退旧接口 /billing/meter/checkin-status
+         （旧接口 2026-12-12 起只返回 active=false / 全 0 的占位值，仅作连通性兜底，
+         并在日志里明确标出，避免又把它当真实状态）；
+      3. 401/403 属鉴权问题，换路径无意义，直接返回给上层处理（换 domain / 换 token）。
+    """
+    last = (0, {}, STATUS_PATH)
+    for path in (STATUS_PATH, STATUS_PATH_LEGACY):
+        code, res = make_request(base + path, token, uid)
+        last = (code, res, path)
+        if code in (401, 403):
+            return last
+        if isinstance(res, dict) and res.get("code") == 0:
+            if path == STATUS_PATH_LEGACY:
+                log("状态接口 %s 不可用，已回退旧接口（该接口返回占位数据，仅供参考）"
+                    % STATUS_PATH)
+            return last
+    return last
 
 
 # 账号库是本机可写文件，其中的 domain 会被拼进请求地址；
@@ -421,12 +467,12 @@ def multi_account_checkin(args):
 
             # 先走官方主域 copilot.tencent.com；401/403 时退回账号自带 domain（需过白名单）
             base = BASE
-            code, res = make_request(STATUS_URL, token, uid)
+            code, res, used_path = fetch_status(base, token, uid)
             if code in (401, 403) and acc.get("domain"):
                 if _is_trusted_domain(acc["domain"]):
                     # 用剥过协议的主机名拼，避免 domain 自带 https:// 时拼成 https://https://…
                     base = "https://" + _host_of(acc["domain"])
-                    code, res = make_request(base + "/billing/meter/checkin-status", token, uid)
+                    code, res, used_path = fetch_status(base, token, uid)
                 else:
                     log("多账号 [%s]：domain 不在白名单（%s），忽略该字段"
                         % (nickname, acc.get("domain")))
@@ -438,7 +484,7 @@ def multi_account_checkin(args):
                 if fresh and fresh != token:
                     token = fresh
                     base = BASE
-                    code, res = make_request(STATUS_URL, token, uid)
+                    code, res, used_path = fetch_status(base, token, uid)
                     if code in (401, 403):
                         log(
                             "多账号 [%s]：token 无效（HTTP %s，客户端 auth 文件同样失效），跳过"
@@ -458,8 +504,9 @@ def multi_account_checkin(args):
             data = (res or {}).get("data") or {}
             if args.verbose:
                 log(
-                    "多账号 [%s] 状态：今日已签到=%s 连续=%s天"
-                    % (nickname, data.get("today_checked_in"), data.get("streak_days"))
+                    "多账号 [%s] 状态（%s）：今日已签到=%s 连续=%s天 总积分=%s"
+                    % (nickname, used_path, data.get("today_checked_in"),
+                       data.get("streak_days"), data.get("total_credits"))
                 )
             if args.status:
                 continue
@@ -509,10 +556,11 @@ def check_current_account(args):
     if 0 < left_days < 7:
         log("提醒：token 只剩 %.1f 天，记得打开一次 WorkBuddy 客户端刷新" % left_days)
 
-    # 查状态
-    code, res = make_request(STATUS_URL, token, uid)
+    # 查状态（fetch_status 会优先打新接口，旧接口仅在必要时兜底）
+    code, res, used_path = fetch_status(BASE, token, uid)
     if args.verbose:
-        log("状态响应 HTTP %s：%s" % (code, json.dumps(res, ensure_ascii=False)))
+        log("状态接口 %s HTTP %s：%s"
+            % (used_path, code, json.dumps(res, ensure_ascii=False)))
 
     if code in (401, 403):
         log("失败：HTTP %s，Token 无效或权限不足，请重新登录 WorkBuddy" % code)

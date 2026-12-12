@@ -67,9 +67,12 @@ _TV_SCRIPT, _TV_LOG = _tool("workbuddy-travel", "multi_travel.py", "multi_travel
 _IM_SCRIPT, _IM_LOG = _tool("ima-checkin", "ima_checkin.py", "ima-checkin.log")
 
 TASKS = [
+    # 「今日已签到=False」是状态行的字面值，不是成功证据。
+    # 旧写法 r"签到成功|已签到" 会命中它，让漏签在巡检里显示为成功（2026-12-12 修）。
+    # 负向断言只放行「已签到过了/已签到，视为成功/已签到=True」这类真结论。
     {"name": "wb", "script": _WB_SCRIPT, "args": ["--verbose"],
      "log": _WB_LOG, "mode": "exit",
-     "ok_re": re.compile(r"签到成功|已签到")},
+     "ok_re": re.compile(r"签到成功|已签到(?!\s*[=:]\s*(?:False|false|0\b|否))")},
     {"name": "minimax", "script": _MM_SCRIPT, "args": [],
      "log": _MM_LOG, "mode": "exit",
      "ok_re": re.compile(r"签到成功|已签到")},
