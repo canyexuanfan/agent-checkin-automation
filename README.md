@@ -8,12 +8,27 @@
 
 | 目录 | 平台 | 奖励 | 凭据来源 |
 |------|------|------|----------|
-| `workbuddy-checkin/` | WorkBuddy（CodeBuddy） | 每日积分 | 客户端本地 auth 文件（自动定位） |
+| `workbuddy-checkin/` | WorkBuddy（CodeBuddy） | 每日积分 | 自有账号库 `vault.json`（扫码登录 + 自动续期），回退客户端本地 auth 文件 |
 | `minimax-checkin/` | MiniMax Code | 每日积分 | `%APPDATA%\MiniMax` 配置/auth store |
 | `dumate-checkin/` | 百度搭子 DuMate | 每日积分 | `%APPDATA%\qianfan-desktop-app` 加密 cookie（本地解密） |
-| `workbuddy-travel/` | WorkBuddy 宠物旅行 | 派出/领取 | `~/.wb-switch/accounts.json` |
+| `workbuddy-travel/` | WorkBuddy 宠物旅行 | 派出/领取 | 自有账号库 `vault.json`（同上下，不再依赖 wb-switch） |
 | `ima-checkin/` | 腾讯 ima | 每日 50 算力 | ima 客户端扩展 Cookie（`extract_credentials.py` 提取） |
 | `supervisor/` | 签到补跑巡检 | — | 无（兜底调度器） |
+
+## 多账号：自带登录与续期
+
+`workbuddy-checkin/` 内置一套账号管理，**可以完全脱离 WorkBuddy Switch 独立运行**：
+
+```bash
+python workbuddy-checkin/account_login.py --as 17      # 扫码添加账号（个人号通道）
+python workbuddy-checkin/account_login.py --list       # 查看账号库（脱敏）
+python workbuddy-checkin/account_login.py --refresh    # 刷新全部账号
+```
+
+- 登录与刷新都走官方插件网关（`/v2/plugin/auth/state` → 扫码 → `/v2/plugin/auth/token`；续期走 `/v2/plugin/auth/token/refresh`），协议与官方客户端一致，协议实现参考开源项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch)（★2.1k）。
+- 凭据落在 `workbuddy-checkin/vault.json`（已 `.gitignore`），每次运行前自动续期；另有 `keepalive_refresh.py` 供计划任务每日保活，避免服务端清理闲置 refresh 会话。
+- 从旧的 `~/.wb-switch/accounts.json` 可一次性迁移：`vault.migrate_accounts_json(path)`。
+- 企业账号没有签到/旅行机制，自动跳过。
 
 ## 共同设计原则
 

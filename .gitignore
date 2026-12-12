@@ -20,6 +20,11 @@ __pycache__/
 # at-rest 密钥与本地备份（等价于账号钥匙，绝不入库）
 protector.json
 *.bak-*
+
+# 自有账号库（含 access/refresh token，等价于密码，绝不入库）
+vault.json
+vault.json.tmp
+vault.json.bad-*
 task-backup-*.xml
 
 # 运行时锁文件（进程互斥用，内容只有 1 字节占位）

@@ -31,7 +31,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 DECRYPT_HELPER_DIRS = (
     _HERE,
     os.path.join(_HERE, "..", "workbuddy-checkin"),
+    r"C:\tools\wb-checkin",
 )
+# 自有账号库（vault.py / wb_api.py）所在目录：签到脚本目录
+WB_CHECKIN_DIR = r"C:\tools\wb-checkin"
 
 
 def log(msg):
@@ -66,10 +69,30 @@ def _unwrap_token(value):
 
 def _is_enterprise(acc):
     """企业账号没有旅行/签到机制，跳过。"""
-    if acc.get("enterpriseId"):
+    if acc.get("enterpriseId") or acc.get("enterprise_id"):
         return True
     pr = acc.get("profile_raw") or {}
     return bool(pr.get("enterpriseId")) or pr.get("type") in ("ultimate", "enterprise")
+
+
+def _load_accounts():
+    """优先自有账号库 vault.json，回退 wb-switch accounts.json。返回 (列表, 来源)。"""
+    if WB_CHECKIN_DIR not in sys.path:
+        sys.path.insert(0, WB_CHECKIN_DIR)
+    try:
+        import vault
+        accs = vault.all_accounts()
+        if accs:
+            return accs, "vault"
+    except Exception as exc:  # noqa: BLE001
+        log("多账号旅行：读取自有账号库失败（%r），回退 accounts.json" % (exc,))
+    if os.path.exists(WBSWITCH_ACCOUNTS_PATH):
+        try:
+            with open(WBSWITCH_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
+                return json.load(f), "wb-switch"
+        except Exception as exc:  # noqa: BLE001
+            log("多账号旅行：读取 accounts.json 失败：%s" % exc)
+    return [], None
 
 
 # fallback_domain 来自本机可写的 ~\.wb-switch\accounts.json，只放行官方域名后缀，
@@ -182,15 +205,24 @@ def travel_auto_for_account(nickname, token, fallback_domain):
 
 
 def main():
-    if not os.path.exists(WBSWITCH_ACCOUNTS_PATH):
-        log("多账号旅行：未找到 wb-switch accounts.json，跳过")
-        return 0
+    # 密钥自愈：解 accounts.json 里的 token 信封要用「当前有效」的 at-rest 密钥。
+    # supervisor 会在主任务失败时直接补跑本脚本（不经过 travel_auto.py），
+    # 所以自愈必须在这里也做一次，否则客户端轮换密钥后单独补跑会解密失败。
     try:
-        with open(WBSWITCH_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
-            accounts = json.load(f)
-    except Exception as exc:
-        log("多账号旅行：读取 accounts.json 失败：%s" % exc)
+        if _HERE not in sys.path:
+            sys.path.insert(0, _HERE)
+        import key_sync
+        _ok, msg = key_sync.sync(quiet=True)
+        if not _ok:
+            log("多账号旅行：密钥自愈失败 —— %s" % msg)
+    except Exception as exc:  # noqa: BLE001
+        log("多账号旅行：密钥自愈异常 %r（继续尝试运行）" % (exc,))
+
+    accounts, source = _load_accounts()
+    if not accounts:
+        log("多账号旅行：没有可用账号（vault.json 与 accounts.json 均为空/不存在），跳过")
         return 0
+    log("多账号旅行：凭据来源=%s，共 %d 个账号" % (source, len(accounts)))
 
     now_ms = time.time() * 1000
     rc = 0
@@ -200,15 +232,26 @@ def main():
             if _is_enterprise(acc):
                 log("多账号 [%s]：企业账号无旅行机制，跳过" % nickname)
                 continue
+            if source == "vault":
+                try:
+                    import vault
+                    before = acc.get("access_token")
+                    acc = vault.ensure_fresh(acc)
+                    if acc.get("access_token") != before:
+                        log("多账号 [%s]：已自动刷新 token（RT 剩余 %s 天）"
+                            % (nickname, vault.days_left(acc.get("refresh_expires_at"))))
+                except Exception as exc:  # noqa: BLE001
+                    log("多账号 [%s]：刷新异常 %r（继续用现有 token）" % (nickname, exc))
             raw = acc.get("access_token") or (acc.get("auth_raw") or {}).get("accessToken")
             token = _unwrap_token(raw)
             if not token:
                 log("多账号 [%s]：缺少可用 token，跳过" % nickname)
                 rc = rc or 1
                 continue
-            exp = acc.get("expiresAt")
+            exp = acc.get("expiresAt") or acc.get("expires_at")
             if exp and exp < now_ms:
-                log("多账号 [%s]：token 已过期，等刷新后再跑（本次跳过）" % nickname)
+                log("多账号 [%s]：token 已过期且刷新失败（%s），需重新扫码"
+                    % (nickname, acc.get("last_error") or "未刷新"))
                 rc = rc or 1
                 continue
             log("多账号 [%s]：%s" % (nickname, travel_auto_for_account(

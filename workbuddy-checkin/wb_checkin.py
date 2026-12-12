@@ -14,7 +14,7 @@ WorkBuddy 每日积分自动签到（Windows / macOS 通用，同一份脚本两
     macOS    ~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/
 只在本地读取，不上传任何数据。
 
-完整说明见同目录 guide.md。
+完整说明见同目录《自动领取workBuddy积分的脚本.md》。
 
 ---
 出品：同城牛 · 阿may（2026-09-08）
@@ -339,28 +339,62 @@ def _is_trusted_domain(dom):
 
 def _is_enterprise(acc):
     """企业账号没有签到机制（wb-switch 实测报“企业账号不支持该操作”），跳过。"""
-    if acc.get("enterpriseId"):
+    if acc.get("enterpriseId") or acc.get("enterprise_id"):
         return True
     pr = acc.get("profile_raw") or {}
     return bool(pr.get("enterpriseId")) or pr.get("type") in ("ultimate", "enterprise")
 
 
-def multi_account_checkin(args):
-    """遍历 wb-switch 保存的全部账号逐个签到，与客户端当前登录状态无关。
+def _load_multi_accounts():
+    """多账号凭据来源：优先自有账号库 vault.json，回退 wb-switch accounts.json。
 
-    wb-switch (C:\\Users\\<user>\\.wb-switch\\accounts.json) 明文保存了每个
-    曾登录过的账号的 access_token / uid / domain，正好作为多账号凭据源。
-    任一账号失败不影响其它账号；全部成功返回 0。
+    vault 由本目录的 account_login.py 扫码维护，刷新也由本脚本负责（wb_api），
+    不再依赖 wb-switch 是否在运行、是否已经回读客户端。
     """
-    if not os.path.exists(WBSWITCH_ACCOUNTS_PATH):
-        log("多账号：未找到 wb-switch accounts.json，跳过多账号签到")
-        return 0
     try:
-        with open(WBSWITCH_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
-            accounts = json.load(f)
+        import vault as _vault
+        accs = _vault.all_accounts()
+        if accs:
+            return accs, "vault"
     except Exception as e:
-        log("多账号：读取 accounts.json 失败：%s" % e)
+        log("多账号：读取自有账号库失败（%s），回退 accounts.json" % e)
+    if os.path.exists(WBSWITCH_ACCOUNTS_PATH):
+        try:
+            with open(WBSWITCH_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
+                return json.load(f), "wb-switch"
+        except Exception as e:
+            log("多账号：读取 accounts.json 失败：%s" % e)
+    return [], None
+
+
+
+def _client_token_for(uid):
+    """客户端当前登录身份正是这个 uid 时，返回 auth 文件里的最新 token，否则 None。
+
+    wb-switch 的 accounts.json 是它自己的副本，不会回读客户端；客户端一刷新
+    （升级或重新登录后服务端还会吊销旧 refresh token），副本就成了死 token。
+    这里只在 401 时做只读兜底，不回写 accounts.json，避免和 wb-switch 抢写。
+    """
+    try:
+        token, cuid, _nick, _exp = load_auth_session()
+    except Exception:
+        return None
+    return token if cuid == uid else None
+
+
+def multi_account_checkin(args):
+    """遍历账号库里的全部账号逐个签到，与客户端当前登录状态无关。
+
+    凭据来源：自有 vault.json（account_login.py 扫码维护）优先，
+    缺失时回退 wb-switch 的 accounts.json。token 由本脚本用官方
+    /v2/plugin/auth/token/refresh 自行续期，不需要任何外部程序。
+    """
+    accounts, source = _load_multi_accounts()
+    if not accounts:
+        log("多账号：没有可用账号（vault.json 与 accounts.json 均为空/不存在）")
         return 0
+    if args.verbose:
+        log("多账号：凭据来源 = %s，共 %d 个账号" % (source, len(accounts)))
 
     rc = 0
     now_ms = time.time() * 1000
@@ -370,15 +404,27 @@ def multi_account_checkin(args):
             if _is_enterprise(acc):
                 log("多账号 [%s]：企业账号没有签到机制，跳过" % nickname)
                 continue
+            # vault 来源：到期前先自己刷新（剩余 <24h 或状态非 ok）
+            if source == "vault":
+                try:
+                    import vault as _vault
+                    before = acc.get("access_token")
+                    acc = _vault.ensure_fresh(acc)
+                    if acc.get("access_token") != before:
+                        log("多账号 [%s]：已自动刷新 token（RT 剩余 %s 天）"
+                            % (nickname, _vault.days_left(acc.get("refresh_expires_at"))))
+                except Exception as e:
+                    log("多账号 [%s]：刷新异常 %s: %s" % (nickname, type(e).__name__, e))
             token = acc.get("access_token") or (acc.get("auth_raw") or {}).get("accessToken")
             uid = acc.get("uid") or (acc.get("profile_raw") or {}).get("uid")
             if not token or not uid:
                 log("多账号 [%s]：缺少 token/uid，跳过" % nickname)
                 rc = rc or 1
                 continue
-            exp = acc.get("expiresAt")
+            exp = acc.get("expiresAt") or acc.get("expires_at")
             if exp and exp < now_ms:
-                log("多账号 [%s]：token 已过期，等 wb-switch 刷新后再签（本次跳过）" % nickname)
+                log("多账号 [%s]：token 已过期且刷新失败，需重新扫码登录（%s）"
+                    % (nickname, acc.get("last_error") or "未刷新"))
                 rc = rc or 1
                 continue
             if args.verbose and exp:
@@ -396,9 +442,30 @@ def multi_account_checkin(args):
                     log("多账号 [%s]：domain 不在白名单（%s），忽略该字段"
                         % (nickname, acc.get("domain")))
             if code in (401, 403):
-                log("多账号 [%s]：token 无效（HTTP %s），跳过" % (nickname, code))
-                rc = rc or 1
-                continue
+                # 兜底：wb-switch 的 accounts.json 不会回读客户端，客户端刷新
+                # （或升级时重新登录被服务端吊销旧 refresh token）之后，这份副本
+                # 就永久 401。若该账号正是客户端当前登录身份，用 auth 文件里
+                # 的最新 token 重试一次，避免整个账号漏签。
+                fresh = _client_token_for(uid)
+                if fresh and fresh != token:
+                    token = fresh
+                    base = BASE
+                    code, res = make_request(STATUS_URL, token, uid)
+                    if code in (401, 403):
+                        log(
+                            "多账号 [%s]：token 无效（HTTP %s，客户端 auth 文件同样失效），跳过"
+                            % (nickname, code)
+                        )
+                        rc = rc or 1
+                        continue
+                    log(
+                        "多账号 [%s]：accounts.json 里的 token 已失效，已回读客户端 auth 文件的最新 token"
+                        % nickname
+                    )
+                else:
+                    log("多账号 [%s]：token 无效（HTTP %s），跳过" % (nickname, code))
+                    rc = rc or 1
+                    continue
 
             data = (res or {}).get("data") or {}
             if args.verbose:

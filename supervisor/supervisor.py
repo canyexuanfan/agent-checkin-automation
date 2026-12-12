@@ -174,20 +174,41 @@ def run_script(task):
         return -1
 
 
+def _eval_travel(text):
+    """逐账号判定：每个非企业账号「今天最后一条结果」都成功，才算整体成功。
+
+    旧实现是「按时间顺序找最后一条匹配行」决定整体（2026-12-03~12-11 的教训）：
+    multi_travel.log 里十七° 每轮都写「今日派遣已达上限」= 成功，把 95° 持续的
+    「查询旅行状态失败（HTTP 401）」压掉了，于是 supervisor 从不补跑，
+    95° 的旅行奖励连挂 8 天也没人管 —— 只看整体等于看不见单账号故障。
+    """
+    latest = {}
+    for ln in text.splitlines():
+        m = re.search(r"多账号 \[([^\]]+)\]：(.*)", ln)
+        if not m:
+            continue
+        nick, msg = m.group(1).strip(), m.group(2)
+        if "企业账号" in msg:
+            latest[nick] = True          # 企业号本身没有旅行机制，不阻塞整体
+        elif TRAVEL_BAD_RE.search(msg):
+            latest[nick] = False
+        elif TRAVEL_OK_RE.search(msg):
+            latest[nick] = True
+        # 「token 剩余 x 天」这类诊断行不改变判定
+    if not latest:
+        return False
+    bad = [n for n, ok in latest.items() if not ok]
+    if bad:
+        slog("travel：账号 %s 今天未成功，需要补跑" % "、".join(bad))
+        return False
+    return True
+
+
 def eval_task(task, extra_text=""):
     """评估任务当天是否已成功。extra_text 用于 travel 只看新增段。"""
     t = today_log_text(task["log"]) + extra_text
     if task["mode"] == "travel":
-        # 按时间顺序找最后一条匹配行：最后一次结果是成功才算成功
-        # （凌晨主任务失败留下的旧行不该否定之后补跑的成功）
-        lines = [ln for ln in t.splitlines() if ln.strip()]
-        verdict = None
-        for ln in lines:
-            if TRAVEL_BAD_RE.search(ln):
-                verdict = False
-            elif TRAVEL_OK_RE.search(ln):
-                verdict = True
-        return bool(verdict)
+        return _eval_travel(t)
     if task.get("settled_re") and task["settled_re"].search(t):
         # 无活动投放/今日已尝试 → 视为已处理（脚本内部有每日1次硬限制，安全）
         return True

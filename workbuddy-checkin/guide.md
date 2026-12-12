@@ -20,17 +20,21 @@ Windows 和 Mac 都能用，**同一份脚本**，装的方式不一样（Window
 
 ## 一、文件清单
 
-六个文件放同一个目录即可（下文命令里的 `C:\tools\wb-checkin` 是示例，换成你自己放的路径）：
+九个文件放同一个目录即可（下文命令里的 `C:\tools\wb-checkin` 是示例，换成你自己放的路径）：
 
 | 文件 | 干什么的 |
 |------|---------|
-| `wb_checkin.py` | 主脚本，双平台通用，自动认平台找凭据 |
+| `wb_checkin.py` | 主脚本，双平台通用，自动认平台找凭据；多账号时优先读自有账号库 |
 | `wb_auth_decrypt.py` | 解密助手：新版客户端把 token 存成加密信封，主脚本靠它解出明文。**必需，缺了会直接报错** |
+| `wb_api.py` | 官方插件网关协议封装：扫码登录三步 + token 刷新（详见 5.2） |
+| `vault.py` | 自有账号库：多账号凭据存储、到期自动续期、旧数据迁移 |
+| `account_login.py` | 命令行：`--as 别名` 扫码加账号、`--refresh` 刷新全部、`--list` 查看 |
+| `keepalive_refresh.py` | 计划任务入口（pythonw 无控制台，输出写 `vault_refresh.log`） |
 | `mem_scan.py` | 首次安装时从客户端进程内存提取解密密钥（Windows 专用，见下） |
 | `install_windows.ps1` | Windows 一键装：解解释器、装依赖、取密钥、注册任务、试跑验证，可重复跑 |
 | `install_macos.sh` | Mac 一键装 launchd 定时 |
-| `guide.md` | 本文档 |
 | `protector.json` | **自动生成**，解密密钥（等同密码，别外传、别提交仓库） |
+| `vault.json` | **自动生成**，多账号凭据库（含 AT/RT，等同密码，已在 `.gitignore`） |
 | `checkin.log` | 运行日志，每次跑都记一笔（第一次跑之后才有） |
 
 > 为什么建议放 `C:\tools` 这类本地目录、不放 OneDrive：日志天天在变，放同步盘会一直触发同步、也会污染知识库的 git 快照。
@@ -150,9 +154,64 @@ X-User-Id: {uid}
 
 同目录下如果出现 `workbuddy-desktop.info.logged-out` 这个文件，说明客户端已登出，脚本会直接报错提醒，不会瞎试。
 
-**token 有效期约 60 天**（当前这个到 **2026-11-07**）。过期不用做别的，打开一次 WorkBuddy 客户端它自己会刷新写回文件。脚本在剩不到 7 天时会在日志里提醒你。
+**token 有效期约 28 天**。过期不用做别的，打开一次 WorkBuddy 客户端它自己会刷新写回文件。脚本在剩不到 7 天时会在日志里提醒你。
 
 脚本只在本地读这个文件，不往任何地方上传。
+
+### 五之二、多账号：自带账号库，不依赖 WorkBuddy Switch
+
+从 2026-12 起，多账号不再需要 `WorkBuddy Switch`（`~\.wb-switch\accounts.json`）。本目录自带一套完整的账号管理：**扫码登录 + 凭据保存 + 自动续期**，端点与参数与官方客户端一致（协议实现参考开源项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch)）。
+
+**扫码添加账号**
+
+```bash
+python account_login.py --as 17        # 别名随便起，扫码后会用真实昵称入库
+python account_login.py --list         # 查看账号库（脱敏）
+python account_login.py --refresh      # 立刻刷新全部账号
+```
+
+执行 `--as` 会打印一个**个人号登录地址**并自动打开浏览器，扫码（微信 / QQ）完成后自动入库。每个账号只需要扫一次。
+
+**它到底调了什么**（三步，和官方客户端同一套）
+
+```
+1) POST {endpoint}/v2/plugin/auth/state?platform=workbuddy
+   -> { state, authUrl }               authUrl = .../login?platform=workbuddy&state=xxx
+2) 浏览器打开 authUrl，用户扫码
+3) GET  {endpoint}/v2/plugin/auth/token?state=<state>
+   -> { accessToken, refreshToken, expiresIn, refreshExpiresIn, domain }
+```
+
+续期走 `POST {endpoint}/v2/plugin/auth/token/refresh`，请求头必须带 `X-Refresh-Token` 与 **`X-Auth-Refresh-Source: plugin`**（缺这个头网关会按「别的 client 来源」判 `invalid_grant`）。端点前缀国内版是 `https://www.codebuddy.cn/v2/plugin`，国际版是 `https://www.workbuddy.ai/v2/plugin` + `platform=workbuddy-ai`。
+
+**自动续期**
+
+- `wb_checkin.py` / `workbuddy-travel/multi_travel.py` 每次运行前都会对账号做一次 `ensure_fresh()`：剩余不足 24 小时就刷新，新 AT/RT 立即落盘。
+- 额外注册一个保活任务，避免服务端清理闲置 refresh 会话（闲置数天后会返回 `invalid_grant`，只能重扫）：
+
+```powershell
+$py = "<python 路径>\pythonw.exe"
+$act = New-ScheduledTaskAction -Execute $py -Argument '"<本目录>\keepalive_refresh.py"' -WorkingDirectory '<本目录>'
+$t1 = New-ScheduledTaskTrigger -Daily -At '12:30'
+$t2 = New-ScheduledTaskTrigger -AtLogOn
+Register-ScheduledTask -TaskName 'WorkBuddy账号保活' -Action $act -Trigger $t1,$t2 `
+  -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew) `
+  -Description '账号库 token 自动刷新' -Force
+```
+
+日志写在 `vault_refresh.log`。
+
+**从 wb-switch 迁移**（可选，一次性）
+
+```python
+import vault, os
+vault.migrate_accounts_json(os.path.expanduser(r"~\.wb-switch\accounts.json"))
+```
+
+迁移后 `vault.json` 就是唯一事实来源：`accounts.json` 只在 vault 为空时兜底读取，不再回写。旧副本失效不再影响签到——每个账号自己会刷新。
+
+**企业账号**：没有签到/旅行机制，脚本会自动跳过（也不消耗它的 refresh 会话）。
+
 
 ---
 
