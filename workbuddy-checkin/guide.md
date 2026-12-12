@@ -158,11 +158,9 @@ X-User-Id: {uid}
 
 脚本只在本地读这个文件，不往任何地方上传。
 
-### 五之二、多账号：自带账号库，实现不再依赖 WorkBuddy Switch
+### 五之二、多账号：自带账号库
 
-从 2026-12 起，多账号的**登录与凭据不再来自** `WorkBuddy Switch`（`~\.wb-switch\accounts.json`）——这样切换账号、客户端升级、token 刷新都不会再让签到/旅行因 401 断掉。本目录自带一套完整的账号管理：**扫码登录 + 凭据保存 + 自动续期**，端点与参数与官方客户端一致（协议实现参考开源项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch)）。
-
-> 注意：这是**解除凭据耦合**，不是让你卸载那个工具。WorkBuddy Switch 仍是很好用的账号/项目切换器与积分查看器，你可以照常使用，两边不再共享 token、互不影响。
+本目录自带一套完整的账号管理：**扫码登录 + 凭据保存 + 自动续期**。所有凭据只存在于本目录的 `vault.json`，读写的只有本目录的脚本，端点与参数与官方客户端一致（协议实现参考开源项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch)，仅作协议出处）。
 
 **扫码添加账号**
 
@@ -203,14 +201,14 @@ Register-ScheduledTask -TaskName 'WorkBuddy账号保活' -Action $act -Trigger $
 
 日志写在 `vault_refresh.log`。
 
-**从 wb-switch 迁移**（可选，一次性）
+**从旧格式 accounts.json 迁移**（可选，一次性）
 
 ```python
 import vault, os
-vault.migrate_accounts_json(os.path.expanduser(r"~\.wb-switch\accounts.json"))
+vault.migrate_accounts_json(r"D:\path\to\accounts.json")
 ```
 
-迁移后 `vault.json` 就是唯一事实来源：`accounts.json` 只在 vault 为空时兜底读取，不再回写。旧副本失效不再影响签到——每个账号自己会刷新。
+迁移后 `vault.json` 就是**唯一**凭据来源：程序不再读取任何外部工具的文件，每个账号由自己续期，来源文件失效与否都不影响签到。
 
 **企业账号**：没有签到/旅行机制，脚本会自动跳过（也不消耗它的 refresh 会话）。
 

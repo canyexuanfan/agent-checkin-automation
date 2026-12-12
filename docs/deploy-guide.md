@@ -10,7 +10,7 @@
 
 ### WorkBuddy（workbuddy-checkin/）
 无需准备：脚本自动定位本机 WorkBuddy（CodeBuddy）客户端的 auth 文件。
-多账号可安装 `wb-switch` 工具（accounts.json），详见目录内文档。
+多账号用自带的账号库：`python account_login.py --as 别名` 扫码添加，详见目录内文档。
 
 ### MiniMax（minimax-checkin/）
 无需准备：脚本从 `%APPDATA%\MiniMax\minimax-agent-cn-config.json` 与
@@ -21,7 +21,7 @@
 （密钥在同目录 `.cookie-key`），需本机登录过 DuMate 桌面端。
 
 ### 宠物旅行（workbuddy-travel/）
-需要 `~/.wb-switch/accounts.json`（多账号管理工具保存的 token 列表）；
+多账号直接复用 `workbuddy-checkin/vault.json`（同一个账号库，无需另外准备）；
 只有明文 token 的账号也能跑，加密信封 token 需自备 `wb_auth_decrypt.py` 助手放同目录。
 
 ### 腾讯 ima（ima-checkin/）
