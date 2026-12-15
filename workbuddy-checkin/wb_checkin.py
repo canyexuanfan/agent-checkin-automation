@@ -58,7 +58,14 @@ LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkin.log
 
 
 def auth_dir():
-    """跨平台定位 WorkBuddy auth 目录。"""
+    """跨平台定位 WorkBuddy auth 目录。
+
+    客户端 5.13.0 起把 auth 迁到 ~/.workbuddy/auth（信封加密），旧的
+    CodeBuddyExtension 路径不再更新；优先新目录，存在才用，否则兼容旧路径。
+    """
+    new_dir = os.path.join(os.path.expanduser("~"), ".workbuddy", "auth")
+    if os.path.exists(os.path.join(new_dir, "workbuddy-desktop.info")):
+        return new_dir
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(
             r"~\AppData\Local"

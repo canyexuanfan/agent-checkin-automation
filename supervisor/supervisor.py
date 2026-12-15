@@ -258,9 +258,24 @@ def process(task, state, dry=False):
     return False
 
 
+def sync_client_creds():
+    """把客户端当前账号最新 token 回填进 vault（独立于 wb-switch）。"""
+    sync = os.path.join(ROOT, "wb-checkin", "client_auth_sync.py")
+    if not os.path.exists(sync):
+        return
+    try:
+        r = subprocess.run([PY, sync, "--quiet"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60,
+                           creationflags=0x08000000)
+        slog("客户端凭据同步：exit=%s" % r.returncode)
+    except Exception as exc:
+        slog("客户端凭据同步：调用异常（忽略）：%r" % (exc,))
+
+
 def main():
     dry = "--dry-run" in sys.argv
     slog("=== 巡检开始%s ===" % ("（dry-run）" if dry else ""))
+    sync_client_creds()
     state = load_state()
     # 清掉非今天的记录视图（save 时会裁剪）
     pending = list(TASKS)

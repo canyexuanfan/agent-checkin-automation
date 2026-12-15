@@ -39,9 +39,29 @@ def run_buddy():
     return (r.stdout or "").strip(), (r.stderr or "").strip()
 
 
+def sync_client_creds():
+    """把客户端当前账号最新 token 回填进 vault（独立于 wb-switch）。
+
+    常驻桥接守护可能被杀，这里每次旅行前补一次，避免 vault 拿着被吊销的
+    旧 token 让账号静默 401（2026-12-15 十七° 全天失败的教训）。
+    """
+    sync = r"C:\tools\wb-checkin\client_auth_sync.py"
+    if not os.path.exists(sync):
+        return ""
+    try:
+        r = subprocess.run([PY, sync, "--quiet"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60, env=CHILD_ENV)
+        return "[客户端凭据同步] exit=%s" % r.returncode
+    except Exception as exc:
+        return "[客户端凭据同步] 异常：%r" % (exc,)
+
+
 def main():
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     head = ""
+    _bridge_msg = sync_client_creds()
+    if _bridge_msg:
+        head = _bridge_msg + "\n"
     # 0) 密钥自愈：客户端升级会轮换 at-rest 密钥，而三处读密钥的路径
     #    （atrest.key / travel/protector.json / wb-checkin/protector.json）互不相通。
     #    这里用当前 auth 信封试解，把三处统一到能解开的那一把；解不开就不动任何文件。

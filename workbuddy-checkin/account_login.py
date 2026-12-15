@@ -88,14 +88,34 @@ def _save(alias, state, data):
 
 
 def cmd_refresh():
+    # 先把客户端当前登录账号的最新 token 回填进 vault（客户端是当前账号的权威来源）
+    current_uid = None
+    try:
+        import client_auth_sync
+        r = client_auth_sync.sync_to_vault(quiet=True)
+        current_uid = client_auth_sync.current_uid()
+        if r.get("changed"):
+            print("[客户端同步] %s(%s) 最新 token 已回填 vault"
+                  % (r.get("nickname") or "?", (r.get("uid") or "")[:8]))
+        elif not r.get("ok"):
+            print("[客户端同步] 跳过：%s" % r.get("reason"))
+    except Exception as exc:  # noqa: BLE001
+        print("[客户端同步] 异常（忽略）：%r" % (exc,))
+
     accounts = vault.all_accounts()
     if not accounts:
         print("账号库为空：先用 --as <别名> 扫码添加。")
         return 1
-    ok = fail = 0
+    ok = fail = skip = 0
     for a in accounts:
         if a.get("enterprise_id"):
             print("[%s] 企业号，跳过刷新" % a.get("nickname"))
+            continue
+        # 客户端当前登录账号：由客户端自己刷新，桥接器把新 token 回填 vault。
+        # vault 不去消耗同一串 refreshToken，避免服务端轮换后把客户端踢下线。
+        if current_uid and a.get("uid") == current_uid:
+            print("[%s] 当前客户端登录账号：跳过刷新（由客户端自行刷新，桥接回填）" % a.get("nickname"))
+            skip += 1
             continue
         r = wb_api.refresh(a)
         if r.get("error"):
@@ -120,7 +140,7 @@ def cmd_refresh():
               % (a.get("nickname"), _mask(r.get("accessToken")),
                  vault.days_left(a.get("refresh_expires_at"))))
         ok += 1
-    print("\n完成：成功 %d，失败 %d" % (ok, fail))
+    print("\n完成：成功 %d，失败 %d，跳过当前客户端账号 %d" % (ok, fail, skip))
     return 0 if fail == 0 else 1
 
 
