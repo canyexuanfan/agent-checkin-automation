@@ -272,9 +272,28 @@ def sync_client_creds():
         slog("客户端凭据同步：调用异常（忽略）：%r" % (exc,))
 
 
+def ensure_switch_bridge():
+    """兜底：确保 wb-switch 切换桥的看门狗常驻（2026-12-17）。
+
+    看门狗/桥必须跑在脱离 job 的进程里；这里经 ensure_running.py（带
+    CREATE_BREAKAWAY_FROM_JOB）拉起，计划任务每次巡检顺手保活一次。
+    """
+    script = os.path.join(ROOT, "wb-switch-sync", "ensure_running.py")
+    if not os.path.exists(script):
+        return
+    try:
+        r = subprocess.run([PY, script], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=40,
+                           creationflags=0x08000000)
+        slog("切换桥看门狗兜底：exit=%s" % r.returncode)
+    except Exception as exc:
+        slog("切换桥看门狗兜底：调用异常（忽略）：%r" % (exc,))
+
+
 def main():
     dry = "--dry-run" in sys.argv
     slog("=== 巡检开始%s ===" % ("（dry-run）" if dry else ""))
+    ensure_switch_bridge()
     sync_client_creds()
     state = load_state()
     # 清掉非今天的记录视图（save 时会裁剪）
