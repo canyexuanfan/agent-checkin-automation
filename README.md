@@ -13,6 +13,7 @@
 | `dumate-checkin/` | 百度搭子 DuMate | 每日积分 | `%APPDATA%\qianfan-desktop-app` 加密 cookie（本地解密） |
 | `workbuddy-travel/` | WorkBuddy 宠物旅行 | 派出/领取 | 自有账号库 `vault.json`（与签到共用同一份） |
 | `ima-checkin/` | 腾讯 ima | 每日 50 算力 | ima 客户端扩展 Cookie（`extract_credentials.py` 提取） |
+| `qoder-checkin/` | Qoder CN | 每日 100 Credits | `%APPDATA%\com.qodercn.app.stable\auth.v1.dat`（DPAPI+AES-GCM 本地解密）+ 客户端 `runtime-info.exe` 设备头 |
 | `supervisor/` | 签到补跑巡检 | — | 无（兜底调度器） |
 
 ## 多账号：自带登录与续期
@@ -62,6 +63,7 @@ cd agent-checkin-automation
 ├── dumate-checkin/        # 百度搭子每日积分
 ├── workbuddy-travel/      # 宠物旅行多账号闭环（先领后派）
 ├── ima-checkin/           # ima 每日算力（含凭据提取）
+├── qoder-checkin/         # Qoder CN 每日 100 Credits（10:00 窗口，本地凭据 + 设备头）
 └── docs/                  # 部署指南与计划任务模板
 ```
 

@@ -5,6 +5,7 @@ token.json
 auth.json*
 cookies*.json
 device.json
+.qoder_token_cache.json
 dw_state.json
 supervisor_state.json
 *.log
@@ -29,3 +30,6 @@ task-backup-*.xml
 
 # 运行时锁文件（进程互斥用，内容只有 1 字节占位）
 .checkin.lock
+
+# 本地排查记录（可能含本机路径与排查过程，不随公开仓库发布）
+questions/

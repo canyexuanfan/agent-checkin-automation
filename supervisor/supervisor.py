@@ -65,6 +65,7 @@ _MM_SCRIPT, _MM_LOG = _tool("minimax-checkin", "minimax_checkin.py", "minimax-ch
 _DM_SCRIPT, _DM_LOG = _tool("dumate-checkin", "dumate_checkin.py", "dumate-checkin.log")
 _TV_SCRIPT, _TV_LOG = _tool("workbuddy-travel", "multi_travel.py", "multi_travel.log")
 _IM_SCRIPT, _IM_LOG = _tool("ima-checkin", "ima_checkin.py", "ima-checkin.log")
+_QD_SCRIPT, _QD_LOG = _tool("qoder-checkin", "qoder_checkin.py", "qoder-checkin.log")
 
 TASKS = [
     # 「今日已签到=False」是状态行的字面值，不是成功证据。
@@ -89,6 +90,11 @@ TASKS = [
     {"name": "ima", "script": _IM_SCRIPT, "args": [],
      "log": _IM_LOG, "mode": "exit",
      "ok_re": re.compile(r"签到成功|已签到|领取成功")},
+    # Qoder CN 每日 100 Credits：10:00（UTC+8）开放领取，主任务 10:05 跑；
+    # 10:05 前巡检跳过，避免 00:45/08:30 轮次空跑（活动未下发时返回 2）。
+    {"name": "qoder", "script": _QD_SCRIPT, "args": [],
+     "log": _QD_LOG, "mode": "exit", "not_before": "10:05",
+     "ok_re": re.compile(r"签到成功|今日已领取")},
 ]
 
 
@@ -226,6 +232,11 @@ def process(task, state, dry=False):
     # 0) 本次巡检会话里已确认成功
     if day_state.get(name) == "ok":
         slog("%s：状态记录=成功，跳过" % name)
+        return True
+
+    # 固定开放时间之后才可补跑（如 Qoder CN 每日 10:00 才放开领取窗口）
+    if task.get("not_before") and datetime.datetime.now().strftime("%H:%M") < task["not_before"]:
+        slog("%s：未到 %s，本轮巡检跳过" % (name, task["not_before"]))
         return True
 
     # 1) 扫当天日志（主任务 00:05 成功的记录）

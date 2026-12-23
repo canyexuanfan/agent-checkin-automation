@@ -29,6 +29,14 @@
 2. `python extract_credentials.py` → 生成 `credentials.json`（已 gitignore；等同账号钥匙勿外传）
 3. `python ima_checkin.py` 验证；refresh_token 失效时重开 ima 后重新提取
 
+### Qoder CN（qoder-checkin/）
+无需手动准备：脚本自动解密 `%APPDATA%\com.qodercn.app.stable\auth.v1.dat`
+（DPAPI + AES-256-GCM，只读），并调用客户端安装目录下的
+`resources\umid\runtime-info.exe --account-stdin` 获取 `Cosy-*` 设备头。
+要求：本机 Qoder CN 客户端已登录、且用同一 Windows 用户运行计划任务。
+每日领取窗口为 10:00（UTC+8）开放，主任务安排在 10:05；`python qoder_checkin.py --status`
+可只读查看当日活动，`--dry-run` 只列出可领活动不发 POST。
+
 ## 2. 计划任务（Windows）
 
 每日主签到建议错峰排布（示例）：
@@ -38,7 +46,8 @@
 | 00:05 | workbuddy / minimax |
 | 00:06 | ima |
 | 00:07 | dumate |
-| 00:45 / 08:30 / 12:45 | supervisor 巡检兜底 |
+| 10:05 | qoder（Qoder CN 每日 100 Credits） |
+| 00:45 / 08:30 / 12:45 | supervisor 巡检兜底（qoder 在 10:05 前的轮次自动跳过） |
 
 注册方式（管理员不需要，当前用户即可）：
 
@@ -56,8 +65,10 @@ Register-ScheduledTask -TaskName "ima每日算力签到" -Action $action -Trigge
 
 每个脚本把结果追加写到同目录 `*.log`（UTF-8，`[时间] 内容` 格式），
 supervisor 用"成功标记 + 退出码"判定当天是否成功：
-- 成功标记：`签到成功 / 已签到 / 领取成功 / 已派出` 等
+- 成功标记：`签到成功 / 已签到 / 领取成功 / 已派出 / 今日已领取` 等
 - ima 有"只读探测"前置：今日已领时视为已处理，不发任何签到请求
+- qoder 有固定开放时间：supervisor 的 `not_before: "10:05"` 会在 10:05 前跳过该任务；
+  10:05 后未成功由 12:45 轮次补跑
 
 ## 4. 安全注意事项
 
