@@ -8,6 +8,8 @@ device.json
 .qoder_token_cache.json
 dw_state.json
 supervisor_state.json
+# 安装时由部署 Skill 写入的每日任务时间（本机个性化配置）
+supervisor/supervisor_schedule.json
 *.log
 
 # Python

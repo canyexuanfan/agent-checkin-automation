@@ -39,12 +39,30 @@ def _resolve_py():
     return exe
 
 
-# 各签到工具的根目录：默认 C:\tools，可用环境变量 CHECKIN_ROOT 覆盖（迁到其它位置时必设）
-ROOT = os.environ.get("CHECKIN_ROOT") or r"C:\tools"
-PY = _resolve_py()
 DIR = os.path.dirname(os.path.abspath(__file__))
+PY = _resolve_py()
+
+
+def _detect_root():
+    """部署根目录：环境变量 CHECKIN_ROOT 优先；否则若上级目录含签到模块
+    （仓库布局 workbuddy-checkin/ 或旧部署布局 wb-checkin/），直接用上级目录；
+    最后才回退旧版固定的 C:\\tools。这样 clone 到任意目录即可直接运行。"""
+    env = os.environ.get("CHECKIN_ROOT")
+    if env:
+        return env
+    parent = os.path.dirname(DIR)
+    for name in ("workbuddy-checkin", "wb-checkin"):
+        if os.path.isdir(os.path.join(parent, name)):
+            return parent
+    return r"C:\tools"
+
+
+# 各签到工具的根目录（自动探测，见 _detect_root）
+ROOT = _detect_root()
 STATE_PATH = os.path.join(DIR, "supervisor_state.json")
 SLOG = os.path.join(DIR, "supervisor.log")
+# 安装时写入的每日任务时间（{"wb": "08:00", ...}），巡检在各任务时间到达前跳过该任务
+SCHEDULE_PATH = os.path.join(DIR, "supervisor_schedule.json")
 PASSES = 3          # 最多巡检轮数（首轮 + 2 轮补跑）
 PASS_SLEEP = 180    # 轮间等待（秒），给网络恢复留时间
 CHILD_TIMEOUT = 900
@@ -52,12 +70,56 @@ CHILD_TIMEOUT = 900
 TRAVEL_OK_RE = re.compile(r"已派出|旅行中|已达上限|领取旅行奖励")
 TRAVEL_BAD_RE = re.compile(r"查询旅行状态失败|派遣失败|领取失败|token 已过期|缺少可用 token")
 
+_SUBDIR_ALIASES = {
+    "wb-checkin": ("wb-checkin", "workbuddy-checkin"),
+    "workbuddy-checkin": ("workbuddy-checkin", "wb-checkin"),
+}
+
+
+def _module_dir(sub):
+    """解析模块目录：兼容仓库布局（workbuddy-checkin）与旧部署布局（wb-checkin）。"""
+    for name in _SUBDIR_ALIASES.get(sub, (sub,)):
+        cand = os.path.join(ROOT, name)
+        if os.path.isdir(cand):
+            return cand
+    return os.path.join(ROOT, sub)
+
+
 def _tool(sub, script, log_name=None):
     """拼出单个工具脚本与日志的绝对路径（相对 ROOT），避免把 C:\\tools 写死。"""
+    base = _module_dir(sub)
     return (
-        os.path.join(ROOT, sub, script),
-        os.path.join(ROOT, sub, log_name or (script[:-3] + ".log")),
+        os.path.join(base, script),
+        os.path.join(base, log_name or (script[:-3] + ".log")),
     )
+
+
+def load_schedule():
+    """读取本机安装配置：{"enabled": ["wb", ...], "times": {"wb": "08:00", ...}}。
+    文件不存在或损坏时返回空 dict：所有任务视为启用、无额外时间限制（兼容旧部署）。"""
+    try:
+        with open(SCHEDULE_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def task_enabled(task_name, schedule):
+    """安装配置里未列出的任务直接跳过（例如本机没装 MiniMax 就不必每天补跑它）。"""
+    enabled = (schedule or {}).get("enabled")
+    return True if not isinstance(enabled, list) else task_name in enabled
+
+
+def not_before_of(task, schedule):
+    """任务的生效"最早可运行时间"= 代码内固定值 与 安装配置 两者取晚。"""
+    times = (schedule or {}).get("times")
+    times = times if isinstance(times, dict) else {}
+    vals = []
+    for v in (task.get("not_before"), times.get(task["name"])):
+        if isinstance(v, str) and re.match(r"^([01]\d|2[0-3]):[0-5]\d$", v):
+            vals.append(v)
+    return max(vals) if vals else None
 
 
 _WB_SCRIPT, _WB_LOG = _tool("wb-checkin", "wb_checkin.py", "checkin.log")
@@ -224,19 +286,25 @@ def eval_task(task, extra_text=""):
     return bool(task["ok_re"].search(t))
 
 
-def process(task, state, dry=False):
+def process(task, state, dry=False, schedule=None):
     """处理单个任务。返回 True=当天已成功。"""
     name = task["name"]
     day_state = state.setdefault(today(), {})
+
+    # -1) 本机安装配置里未启用的任务跳过（没有对应客户端/凭据，不需要补跑）
+    if not task_enabled(name, schedule):
+        slog("%s：本机未启用（supervisor_schedule.json），跳过" % name)
+        return True
 
     # 0) 本次巡检会话里已确认成功
     if day_state.get(name) == "ok":
         slog("%s：状态记录=成功，跳过" % name)
         return True
 
-    # 固定开放时间之后才可补跑（如 Qoder CN 每日 10:00 才放开领取窗口）
-    if task.get("not_before") and datetime.datetime.now().strftime("%H:%M") < task["not_before"]:
-        slog("%s：未到 %s，本轮巡检跳过" % (name, task["not_before"]))
+    # 固定开放时间/本机设定的任务时间之前不补跑（如 Qoder CN 每日 10:00 才放开领取窗口）
+    nb = not_before_of(task, schedule)
+    if nb and datetime.datetime.now().strftime("%H:%M") < nb:
+        slog("%s：未到 %s，本轮巡检跳过" % (name, nb))
         return True
 
     # 1) 扫当天日志（主任务 00:05 成功的记录）
@@ -271,7 +339,7 @@ def process(task, state, dry=False):
 
 def sync_client_creds():
     """把客户端当前账号最新 token 回填进 vault（独立于 wb-switch）。"""
-    sync = os.path.join(ROOT, "wb-checkin", "client_auth_sync.py")
+    sync = os.path.join(_module_dir("wb-checkin"), "client_auth_sync.py")
     if not os.path.exists(sync):
         return
     try:
@@ -306,6 +374,7 @@ def main():
     slog("=== 巡检开始%s ===" % ("（dry-run）" if dry else ""))
     ensure_switch_bridge()
     sync_client_creds()
+    schedule = load_schedule()
     state = load_state()
     # 清掉非今天的记录视图（save 时会裁剪）
     pending = list(TASKS)
@@ -316,7 +385,7 @@ def main():
             time.sleep(PASS_SLEEP)
         still = []
         for task in pending:
-            if not process(task, state, dry):
+            if not process(task, state, dry, schedule):
                 still.append(task)
         pending = still
         if not pending:

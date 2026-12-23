@@ -39,6 +39,29 @@ python workbuddy-checkin/account_login.py --refresh    # 刷新全部账号
 4. **本地凭据不出门**：所有凭据文件都在 `.gitignore` 中，脚本只在本机读取
 5. **接口漂移防护**：状态类接口一律走统一入口（先新端点、失败才回退旧端点，并在日志标明数据来源）。废弃接口最危险的形态是「HTTP 200 + 业务码 0 + 全部字段为 0」——看起来完全正常，实际是占位数据（WorkBuddy 的 `/billing/meter/checkin-status` 就是这样，2026-12-12 已改用 `/v2/billing/meter/checkin-activity-status`）
 
+## 一键部署 Skill（推荐新用户）
+
+配套的 WorkBuddy Skill `agent-checkin-setup` 收录在 [17-Skills](https://github.com/canyexuanfan/17-Skills) 仓库的 `skills/agent-checkin-setup/`，把「拉取部署 → 识别本机客户端与登录凭据 → 询问每日签到/宠物旅行时间 → 开启自动签到 → 校验」串成固定流程，操作全部由其中的 `scripts/checkin_setup.py` 完成：
+
+1. 从 17-Skills 获取该 Skill，复制到 `~/.workbuddy/skills/agent-checkin-setup/`（或执行 17-Skills 的 `./install.ps1 -Skill agent-checkin-setup`）
+2. 对 WorkBuddy 说「帮我部署自动签到项目」或「配置自动签到」
+3. 按提示确认部署目录、选择每日签到时间（默认推荐 00:05 / 08:00 / 12:00 / 22:00，支持自定义）；检测到 WorkBuddy 且宠物旅行可用时再询问宠物旅行时间（默认推荐 00:05 和 12:05）
+4. 脚本自动执行 `git clone`、检测 WorkBuddy / MiniMax / DuMate / ima / Qoder CN 客户端与登录态、注册 Windows 计划任务，并用 `--probe` 做只读校验
+
+也可以不经 Skill 直接运行脚本（下文 `<SETUP>` 指 17-Skills 中该 Skill 的 `scripts/checkin_setup.py`）：
+
+```bash
+python "<SETUP>" deploy  --root "<部署目录>"
+python "<SETUP>" detect  --root "<部署目录>"
+python "<SETUP>" install --root "<部署目录>" --time 00:05 --qoder-time 10:05 --travel-times "00:05,12:05"
+python "<SETUP>" verify  --root "<部署目录>" --probe
+```
+
+- 自定义：`--time HH:MM`（所有签到）、`--qoder-time HH:MM`（不得早于 10:05）、`--travel-times "HH:MM,HH:MM"`、`--platforms`、`--no-travel`；先加 `--dry-run` 可预览任务表。
+- `install` 写入 `supervisor/supervisor_schedule.json`（已 gitignore）：巡检据此跳过本机未启用的平台与各自设定时间之前未到点的任务。
+- 升级或改时间：重复执行 `deploy` → `detect` → `install` 即可；`git pull --ff-only` 不会覆盖 `vault.json`、`credentials.json` 与日志。
+- 卸载：`checkin_setup.py uninstall --root "<部署目录>"` 仅删除 Skill 注册的计划任务，不动部署目录与账号库。
+
 ## 快速开始
 
 ```bash

@@ -5,6 +5,8 @@
 - Windows 10/11，Python 3.10+
 - `pip install -r requirements.txt`（或 `pip install cryptography`；ima / dumate / qoder 的本地凭据解密需要）
 - 建议把整个仓库放到固定目录（下文以 `%USERPROFILE%\agent-checkin-automation` 为例）
+- **推荐新用户直接用配套部署 Skill** `agent-checkin-setup`（收录在 [17-Skills](https://github.com/canyexuanfan/17-Skills) 的 `skills/agent-checkin-setup/`，见 README「一键部署 Skill」）：
+  自动完成拉取部署、客户端与凭据识别、时间询问（含自定义）、计划任务注册与只读校验，无需手工执行下文步骤。
 
 ## 1. 各平台凭据准备
 
@@ -54,6 +56,10 @@
 | 00:07 | dumate |
 | 10:05 | qoder（Qoder CN 每日 100 Credits） |
 | 00:45 / 08:30 / 12:45 | supervisor 巡检兜底（qoder 在 10:05 前的轮次自动跳过） |
+
+以上是手工部署的默认示例时间。用 `agent-checkin-setup` Skill 安装时可自选签到时间与宠物旅行时间：
+脚本会写 `supervisor/supervisor_schedule.json`（启用平台 + 每任务时间），巡检据此跳过未启用平台，
+并在各任务设定时间之前跳过该任务；巡检触发点由脚本按所有任务时间自动推导（每项 +45 分钟，最晚项 +3 小时）。
 
 注册方式（管理员不需要，当前用户即可）：
 

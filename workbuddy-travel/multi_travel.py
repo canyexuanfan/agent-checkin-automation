@@ -30,10 +30,26 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 DECRYPT_HELPER_DIRS = (
     _HERE,
     os.path.join(_HERE, "..", "workbuddy-checkin"),
+    os.path.join(_HERE, "..", "wb-checkin"),
     r"C:\tools\wb-checkin",
 )
+
+
+def _resolve_wb_checkin_dir():
+    """定位账号库所在目录：仓库布局（../workbuddy-checkin）与旧部署布局
+    （../wb-checkin 或 C:\\tools\\wb-checkin）都支持，也可用 env WB_CHECKIN_DIR 覆盖。"""
+    cands = [os.environ.get("WB_CHECKIN_DIR", ""),
+             os.path.join(_HERE, os.pardir, "workbuddy-checkin"),
+             os.path.join(_HERE, os.pardir, "wb-checkin"),
+             r"C:\tools\wb-checkin"]
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "vault.py")):
+            return os.path.abspath(c)
+    return os.path.abspath(os.path.join(_HERE, os.pardir, "workbuddy-checkin"))
+
+
 # 自有账号库（vault.py / wb_api.py）所在目录：签到脚本目录
-WB_CHECKIN_DIR = r"C:\tools\wb-checkin"
+WB_CHECKIN_DIR = _resolve_wb_checkin_dir()
 
 
 def log(msg):
