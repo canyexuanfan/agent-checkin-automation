@@ -55,7 +55,7 @@ function Resolve-Python {
         Get-ItemProperty $k -ErrorAction SilentlyContinue |
             Where-Object { $_.DisplayName -like "*WorkBuddy*" -and $_.InstallLocation } |
             ForEach-Object {
-                # 注册表里可能带引号（"E:\Program\WorkBuddy"），先剥掉再拼
+                # 注册表里可能带引号（"D:\Apps\WorkBuddy"），先剥掉再拼
                 $loc = ($_.InstallLocation -replace '^\s*"|"\s*$', '').Trim()
                 if ($loc) { $c += (Join-Path $loc "resources\vendor\python\python.exe") }
             }

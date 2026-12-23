@@ -94,7 +94,66 @@ def load_token_from_mcode_auth():
         return None
 
 
-CLIENT_EXE = r"E:\Program\MiniMax\MiniMax Code\MiniMax Code.exe"
+def resolve_client_exe():
+    """定位 MiniMax Code.exe：环境变量 → 常见安装目录 → 注册表卸载项（安装盘不固定）。"""
+    env = os.environ.get("MINIMAX_CLIENT_EXE")
+    if env and os.path.exists(env):
+        return env
+    cands = []
+    la = os.environ.get("LOCALAPPDATA")
+    if la:
+        cands += [os.path.join(la, "Programs", "MiniMax Code", "MiniMax Code.exe"),
+                  os.path.join(la, "Programs", "MiniMax", "MiniMax Code", "MiniMax Code.exe")]
+    for pf in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if pf:
+            cands.append(os.path.join(pf, "MiniMax", "MiniMax Code", "MiniMax Code.exe"))
+    try:
+        import winreg
+        for hive, sub in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+                          (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")):
+            try:
+                root = winreg.OpenKey(hive, sub)
+            except OSError:
+                continue
+            i = 0
+            while True:
+                try:
+                    child = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    k = winreg.OpenKey(root, child)
+                    name, _ = winreg.QueryValueEx(k, "DisplayName")
+                    if "minimax code" not in str(name).lower():
+                        continue
+                    try:
+                        loc, _ = winreg.QueryValueEx(k, "InstallLocation")
+                    except OSError:
+                        loc = ""
+                    try:
+                        icon, _ = winreg.QueryValueEx(k, "DisplayIcon")
+                    except OSError:
+                        icon = ""
+                    icon_path = icon.strip().strip('"').split(",")[0] if icon else ""
+                    loc_path = loc.strip().strip('"') if loc else ""
+                    for d in (loc_path, os.path.dirname(icon_path)):
+                        if d:
+                            p = os.path.join(d, "MiniMax Code.exe")
+                            if os.path.exists(p):
+                                cands.append(p)
+                except OSError:
+                    continue
+    except Exception:
+        pass
+    for p in cands:
+        if p and os.path.exists(p):
+            return p
+    return cands[0] if cands else "MiniMax Code.exe"
+
+
+CLIENT_EXE = resolve_client_exe()
 # 2026-10-23 重大升级：从客户端 asar 挖出 OAuth 端点，refresh_token (mmort_) 可脱离
 # 客户端自主轮换续期（grant_type=refresh_token, client_id=mcode-public），刷新后必须
 # 把新的 access/refresh token 回写 auth.json 并递增 generation（模拟 broker 行为），

@@ -3,7 +3,7 @@
 ## 0. 环境
 
 - Windows 10/11，Python 3.10+
-- `pip install cryptography`（ima / dumate 的本地凭据解密需要）
+- `pip install -r requirements.txt`（或 `pip install cryptography`；ima / dumate / qoder 的本地凭据解密需要）
 - 建议把整个仓库放到固定目录（下文以 `%USERPROFILE%\agent-checkin-automation` 为例）
 
 ## 1. 各平台凭据准备
@@ -23,6 +23,12 @@
 ### 宠物旅行（workbuddy-travel/）
 多账号直接复用 `workbuddy-checkin/vault.json`（同一个账号库，无需另外准备）；
 只有明文 token 的账号也能跑，加密信封 token 需自备 `wb_auth_decrypt.py` 助手放同目录。
+
+`travel_auto.py`（主账号闭环，一般由计划任务调用）额外需要本机装有 WorkBuddy
+`totorosir-workbuddy-score` skill 的 `buddy_station.py`，默认路径
+`~/.workbuddy/skills/totorosir-workbuddy-score/scripts/buddy_station.py`，装在其他位置时
+设环境变量 `WB_SCORE_SCRIPT` 指向它；Python 解释器默认用当前运行它的解释器，需要指定时
+设 `WB_PYTHON`。`multi_travel.py` 只依赖账号库，可独立运行。
 
 ### 腾讯 ima（ima-checkin/）
 1. 本机 ima 客户端保持登录

@@ -32,7 +32,11 @@ try:
 except Exception:
     pass
 
-CLIENT_EXE = r"E:\Program\MiniMax\MiniMax Code\MiniMax Code.exe"
+try:
+    from minimax_checkin import resolve_client_exe
+    CLIENT_EXE = resolve_client_exe()
+except Exception:
+    CLIENT_EXE = os.environ.get("MINIMAX_CLIENT_EXE") or "MiniMax Code.exe"
 OAUTH_TOKEN_URL = "https://account.minimax.cn/oauth2/token"
 OAUTH_CLIENT_ID = "mcode-public"
 AUTH_JSON = os.path.join(os.path.expanduser("~"), ".minimax", "auth", "prod", "cn",

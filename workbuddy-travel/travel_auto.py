@@ -13,10 +13,14 @@ import sys
 import datetime
 import os
 
-PY = r"C:\Users\wzm33\.workbuddy\binaries\python\versions\3.13.12\python.exe"
-SCRIPT = r"C:\Users\wzm33\.workbuddy\skills\totorosir-workbuddy-score\scripts\buddy_station.py"
-MULTI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "multi_travel.py")
-LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "travel.log")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PY = os.environ.get("WB_PYTHON") or sys.executable
+# WorkBuddy 宠物旅行 skill 的自动化脚本（默认在用户目录下的 skill 安装位置）
+SCRIPT = os.environ.get("WB_SCORE_SCRIPT") or os.path.join(
+    os.path.expanduser("~"), ".workbuddy", "skills", "totorosir-workbuddy-score",
+    "scripts", "buddy_station.py")
+MULTI = os.path.join(HERE, "multi_travel.py")
+LOG = os.path.join(HERE, "travel.log")
 
 # Windows 下 python 子进程写管道时 stdout 默认用 locale 编码（这里是 cp936/GBK），
 # 而 buddy_station.py 的 --json 报告里带 ✅ 等 emoji，print 到最后一行就
@@ -43,10 +47,16 @@ def sync_client_creds():
     """把客户端当前账号最新 token 回填进 vault（独立于 wb-switch）。
 
     常驻桥接守护可能被杀，这里每次旅行前补一次，避免 vault 拿着被吊销的
-    旧 token 让账号静默 401（2026-12-15 十七° 全天失败的教训）。
+    旧 token 让账号静默 401（某账号全天失败的教训）。
     """
-    sync = r"C:\tools\wb-checkin\client_auth_sync.py"
-    if not os.path.exists(sync):
+    cands = []
+    if os.environ.get("WB_CLIENT_SYNC"):
+        cands.append(os.environ["WB_CLIENT_SYNC"])
+    # 仓库布局（../workbuddy-checkin）与部署布局（../wb-checkin）都支持
+    cands += [os.path.join(HERE, os.pardir, "workbuddy-checkin", "client_auth_sync.py"),
+              os.path.join(HERE, os.pardir, "wb-checkin", "client_auth_sync.py")]
+    sync = next((os.path.normpath(p) for p in cands if os.path.exists(p)), "")
+    if not sync:
         return ""
     try:
         r = subprocess.run([PY, sync, "--quiet"], capture_output=True, text=True,

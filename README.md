@@ -48,7 +48,7 @@ cd agent-checkin-automation
 
 每个子目录是一个独立工具，各自的使用说明见 `docs/deploy-guide.md` 与脚本头部注释。典型部署：
 
-1. 安装 Python 3.10+（`cryptography` 按需 `pip install cryptography`）
+1. 安装 Python 3.10+（`pip install -r requirements.txt` 装上 `cryptography`，按需）
 2. 按指南准备各平台的本地凭据文件
 3. 手动跑一次确认成功：`python ima-checkin/ima_checkin.py`
 4. 用 `docs/task.example.xml` 注册 Windows 计划任务（每日 00:05~00:07 错峰触发）

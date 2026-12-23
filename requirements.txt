@@ -1,0 +1,2 @@
+# 本地凭据解密依赖（ima / dumate / qoder；其余模块只用 Python 标准库）
+cryptography>=41

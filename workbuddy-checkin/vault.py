@@ -15,7 +15,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VAULT = os.path.join(HERE, "vault.json")
-PROFILE_ROOT = r"F:\wb-profiles"
+PROFILE_ROOT = os.environ.get("WB_PROFILE_ROOT") or os.path.join(
+    os.path.expanduser("~"), ".wb-profiles")
 VERSION = 1
 
 

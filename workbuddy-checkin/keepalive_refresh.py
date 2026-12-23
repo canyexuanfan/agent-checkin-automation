@@ -31,7 +31,8 @@ def main():
     # 兜底：确保 wb-switch 切换桥看门狗常驻（2026-12-17，脱离 job 拉起；失败不影响刷新）
     try:
         import subprocess
-        _ens = r"C:\tools\wb-switch-sync\ensure_running.py"
+        _ens = os.path.join(os.environ.get("CHECKIN_ROOT") or r"C:\tools",
+                            "wb-switch-sync", "ensure_running.py")
         if os.path.exists(_ens):
             r = subprocess.run([sys.executable, _ens], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=40,
